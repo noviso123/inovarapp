@@ -1,5 +1,11 @@
 # Verificação e deploy — 13/09/2026
 
+> **Nota de arquivo (2026-12-08):** documento histórico da verificação de
+> 13/09/2026. O estado de produção descrito aqui (deployment, bateria de
+> verificações) está desatualizado — o estado atual está em
+> `PROGRESSO-CORRECAO.md` e nos relatórios da fase de otimização. Mantido
+> como registro, sem reescrita.
+
 Produção: https://inovarapp.vercel.app
 Deployment: `dpl_66vCo38bx2ZVUkbAPKquGn4BN3ur` — pronto e publicado em `https://inovarapp.vercel.app`.
 
