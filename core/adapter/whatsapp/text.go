@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -27,6 +28,83 @@ type HTTPDoer interface {
 type Sender struct {
 	HTTPClient HTTPDoer
 }
+
+// MessageSender is the contract the queue and the cron drain use to deliver
+// a message. whatsapp.Sender (HTTP, via the Render Go service) and the
+// serverless whatsmeow sender (core/adapter/whatsappsender, direct on
+// Vercel) both implement it, so the drain works unchanged whichever
+// transport is wired.
+type MessageSender interface {
+	SendText(ctx context.Context, config Config, phone, message string) error
+	SendDocumentWithResult(ctx context.Context, config Config, phone, message, documentURL, documentName string) (DocumentDelivery, error)
+}
+
+// BatchSender is implemented by senders that hold a connection open across
+// several messages. ProcessDue connects once per drain batch (never one
+// connection per message) and disconnects afterwards; a sender that does
+// not implement it is used call-by-call, as before.
+type BatchSender interface {
+	MessageSender
+	// Connect opens the transport. It must be a no-op when already
+	// connected, and it must fail fast (deadline) instead of hanging the
+	// serverless invocation.
+	Connect(ctx context.Context) error
+	// Disconnect releases the transport.
+	Disconnect()
+}
+
+// SessionHealth is the result of a read-only session check: resume the
+// stored session, report the state, send nothing.
+type SessionHealth struct {
+	Connected bool
+	// Status is one of: connected, disconnected, pairing, logged_out,
+	// connection_failed, not_paired, not_configured.
+	Status  string
+	Account string
+	Detail  string
+}
+
+// HealthChecker is implemented by senders that can verify the stored
+// session without sending a message.
+type HealthChecker interface {
+	Health(ctx context.Context) (SessionHealth, error)
+}
+
+// ProviderError preserves the provider's answer instead of collapsing it
+// into a generic "falha sistema proprio": the HTTP status (or the
+// whatsmeow failure) and a snippet of the body travel with the error, so
+// the queue's last_error and the logs say what actually happened.
+type ProviderError struct {
+	Status int
+	Code   string
+	Detail string
+	Err    error
+}
+
+func (e *ProviderError) Error() string {
+	detail := strings.TrimSpace(e.Detail)
+	code := strings.TrimSpace(e.Code)
+	switch {
+	case code != "" && detail != "":
+		if e.Status != 0 {
+			return fmt.Sprintf("sistema proprio WhatsApp (HTTP %d, %s): %s", e.Status, code, detail)
+		}
+		return fmt.Sprintf("sistema proprio WhatsApp (%s): %s", code, detail)
+	case detail != "":
+		if e.Status != 0 {
+			return fmt.Sprintf("sistema proprio WhatsApp (HTTP %d): %s", e.Status, detail)
+		}
+		return "sistema proprio WhatsApp: " + detail
+	case e.Err != nil:
+		return "sistema proprio WhatsApp: " + e.Err.Error()
+	case e.Status != 0:
+		return fmt.Sprintf("sistema proprio WhatsApp (HTTP %d)", e.Status)
+	default:
+		return "falha sistema proprio"
+	}
+}
+
+func (e *ProviderError) Unwrap() error { return e.Err }
 
 // DocumentDelivery reports whether WhatsApp received the PDF as an attachment
 // or whether the sender had to fall back to sending its signed link as text.
@@ -123,11 +201,50 @@ func (s Sender) sendProprioText(ctx context.Context, config Config, number, mess
 		return err
 	}
 	defer response.Body.Close()
-	io.Copy(io.Discard, io.LimitReader(response.Body, 1<<20))
+	body, _ := io.ReadAll(io.LimitReader(response.Body, 4<<10))
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return errors.New("falha sistema proprio")
+		code, detail := providerErrorFields(body)
+		return &ProviderError{Status: response.StatusCode, Code: code, Detail: detail}
 	}
 	return nil
+}
+
+// providerErrorFields extracts only the structured code/message from a
+// JSON error body (bounded to 200 chars). A non-JSON body — plain text,
+// HTML, anything the provider returns — is never copied: the queue
+// persists error strings, and a raw body could carry anything. The HTTP
+// status is always preserved by the caller.
+func providerErrorFields(body []byte) (string, string) {
+	var decoded struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+		Error   any    `json:"error"`
+	}
+	if json.Unmarshal(body, &decoded) != nil {
+		return "", ""
+	}
+	code := strings.TrimSpace(decoded.Code)
+	detail := strings.TrimSpace(decoded.Message)
+	switch errValue := decoded.Error.(type) {
+	case string:
+		if code == "" {
+			code = strings.TrimSpace(errValue)
+		}
+	case map[string]any:
+		if text, ok := errValue["code"].(string); ok && code == "" {
+			code = strings.TrimSpace(text)
+		}
+		if text, ok := errValue["message"].(string); ok && detail == "" {
+			detail = strings.TrimSpace(text)
+		}
+	}
+	if len(detail) > 200 {
+		detail = detail[:200]
+	}
+	if len(code) > 100 {
+		code = code[:100]
+	}
+	return code, detail
 }
 
 // downloadDocument baixa o documento da URL assinada (Supabase) para upload multipart.
@@ -183,9 +300,10 @@ func (s Sender) sendProprioDocument(ctx context.Context, config Config, number, 
 		return err
 	}
 	defer response.Body.Close()
-	io.Copy(io.Discard, io.LimitReader(response.Body, 1<<20))
+	respBody, _ := io.ReadAll(io.LimitReader(response.Body, 4<<10))
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return errors.New("falha sistema proprio documento")
+		code, detail := providerErrorFields(respBody)
+		return &ProviderError{Status: response.StatusCode, Code: code, Detail: detail}
 	}
 	return nil
 }
