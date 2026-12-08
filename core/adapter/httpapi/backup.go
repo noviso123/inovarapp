@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -146,7 +147,11 @@ func (h BackupHandler) restoreArchive(w http.ResponseWriter, r *http.Request, ar
 		return
 	}
 	if err := validateBackupSettings(archive.Settings); err != nil {
-		writeResourceJSON(w, http.StatusBadRequest, backupRestoreResult{Error: err.Error()})
+		// O-22: o erro interno vai só para o log; o cliente recebe a
+		// mensagem genérica (o validador já devolve texto fixo, mas o
+		// contrato é não expor err.Error()).
+		log.Printf("backup restore rejected (settings): %v", err)
+		writeResourceJSON(w, http.StatusBadRequest, backupRestoreResult{Error: "Backup contém uma configuração inválida ou sensível."})
 		return
 	}
 	budgetRows, err := rawBackupRows(archive.Budgets)
@@ -163,7 +168,9 @@ func (h BackupHandler) restoreArchive(w http.ResponseWriter, r *http.Request, ar
 		{"service_history", "id", archive.History},
 	}
 	if err := validateBackupRestoreRows(sets); err != nil {
-		writeResourceJSON(w, http.StatusBadRequest, backupRestoreResult{Error: err.Error()})
+		// O-22: detalhe interno só no log; o cliente recebe genérico.
+		log.Printf("backup restore rejected (rows): %v", err)
+		writeResourceJSON(w, http.StatusBadRequest, backupRestoreResult{Error: "Backup inválido: verifique os registros e tente novamente."})
 		return
 	}
 	counts := make(map[string]int, len(sets))
@@ -194,7 +201,12 @@ func (h BackupHandler) restoreArchive(w http.ResponseWriter, r *http.Request, ar
 			return
 		}
 	}
-	writeResourceJSON(w, http.StatusOK, backupRestoreResult{OK: true, Counts: counts, Message: "Restauração concluída. Registros foram mesclados pelos IDs; nenhum dado foi excluído."})
+	// D-14: a perda do vínculo de acesso é INTENCIONAL, não um bug — um
+	// backup de outro projeto nunca pode ligar clientes a usuários auth
+	// estranhos (validateBackupRestoreRows rejeita profile_id/user_id
+	// antes de qualquer escrita). A mensagem avisa o restaurador e diz
+	// como religar; o procedimento está no README.md (D-14).
+	writeResourceJSON(w, http.StatusOK, backupRestoreResult{OK: true, Counts: counts, Message: "Restauração concluída. Registros foram mesclados pelos IDs; nenhum dado foi excluído. Os vínculos de acesso dos clientes (profile_id) não são restaurados: recrie as contas em Clientes → Criar conta de acesso."})
 }
 
 func (h BackupHandler) restoreBackupSettings(ctx context.Context, incoming map[string]json.RawMessage) error {

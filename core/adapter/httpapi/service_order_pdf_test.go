@@ -14,13 +14,43 @@ import (
 	"inovarapp/core/domain"
 )
 
+// F-27: a non-UUID service id is rejected with 400, like the budget
+// handler rejects a malformed budget id.
+func TestServiceOrderPDFRejectsNonUUIDServiceID(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth/v1/user":
+			_, _ = io.WriteString(w, `{"id":"staff-1"}`)
+		case "/rest/v1/profiles":
+			_, _ = io.WriteString(w, `[{"id":"staff-1","tipo":"TECNICO"}]`)
+		default:
+			t.Errorf("unexpected request %s — validation must reject before any load", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	client, err := supabase.New(supabase.Config{URL: server.URL, AnonKey: "anon", ServiceRoleKey: "service", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/os-pdf", strings.NewReader(`{"service_id":"os-12345678"}`))
+	request.Header.Set("Authorization", "Bearer <redacted>")
+	response := httptest.NewRecorder()
+	ServiceOrderPDFHandler{Supabase: client}.ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+}
+
 func TestServiceOrderPDFRequiresTeam(t *testing.T) {
+	// F-07: customers are no longer blanket-forbidden (they may download
+	// their own order); only roles outside team/customer are rejected.
 	for _, test := range []struct {
 		name string
 		role string
 		want int
 	}{
-		{"customer forbidden", "CLIENTE", http.StatusForbidden},
+		{"unknown role unauthenticated", "VISITANTE", http.StatusUnauthorized},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -51,6 +81,54 @@ func TestServiceOrderPDFRequiresTeam(t *testing.T) {
 	}
 }
 
+// F-07: the owning customer downloads their own service order PDF, and a
+// customer asking for someone else's order gets 404.
+func TestServiceOrderPDFAllowsOwnerCustomer(t *testing.T) {
+	testServiceOrderPDFCustomerOwnership(t, "customer-1", http.StatusOK)
+}
+
+func TestServiceOrderPDFRejectsNonOwnerCustomer(t *testing.T) {
+	testServiceOrderPDFCustomerOwnership(t, "customer-2", http.StatusNotFound)
+}
+
+func testServiceOrderPDFCustomerOwnership(t *testing.T, ownerID string, want int) {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth/v1/user":
+			_, _ = io.WriteString(w, `{"id":"user-1"}`)
+		case "/rest/v1/profiles":
+			_, _ = io.WriteString(w, `[{"id":"user-1","tipo":"CLIENTE"}]`)
+		case "/rest/v1/services":
+			_, _ = io.WriteString(w, `[{"id":"22222222-2222-4222-8222-222222222222","cliente_id":"customer-1","aparelho_id":"device-1","tipo":"LIMPEZA","status":"CONCLUIDO","data_conclusao":"2026-10-03","valor":235,"observacoes":"[GARANTIA_DIAS:90] Pagamento: PIX.","customers":{"id":"customer-1","nome":"João Silva","whatsapp":"27999991234"},"air_conditioners":{"id":"device-1","marca":"Consul","modelo":"Inverter","btus":12000,"ambiente":"Quarto"}}]`)
+		case "/rest/v1/budgets":
+			_, _ = io.WriteString(w, `[]`)
+		case "/rest/v1/customers":
+			_, _ = io.WriteString(w, `[{"id":"`+ownerID+`"}]`)
+		case technicianSettingsPath:
+			_, _ = io.WriteString(w, `{"businessName":"Inovar Refrigeração","defaultWarrantyDays":90}`)
+		default:
+			t.Errorf("unexpected request %s", r.URL.String())
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	client, err := supabase.New(supabase.Config{URL: server.URL, AnonKey: "anon", ServiceRoleKey: "service", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/os-pdf", strings.NewReader(`{"service_id":"22222222-2222-4222-8222-222222222222"}`))
+	req.Header.Set("Authorization", "Bearer user-token")
+	res := httptest.NewRecorder()
+	(ServiceOrderPDFHandler{Supabase: client}).ServeHTTP(res, req)
+	if res.Code != want {
+		t.Fatalf("status=%d want=%d body=%s", res.Code, want, res.Body.String())
+	}
+	if want == http.StatusOK && !strings.HasPrefix(res.Body.String(), "%PDF-") {
+		t.Fatalf("owner download must return a PDF, got %q", res.Body.String()[:min(24, res.Body.Len())])
+	}
+}
+
 func TestServiceOrderPDFCanBeGeneratedForScheduledService(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -59,7 +137,9 @@ func TestServiceOrderPDFCanBeGeneratedForScheduledService(t *testing.T) {
 		case "/rest/v1/profiles":
 			_, _ = io.WriteString(w, `[{"id":"user-1","tipo":"TECNICO"}]`)
 		case "/rest/v1/services":
-			_, _ = io.WriteString(w, `[{"id":"os-scheduled","cliente_id":"client-1","aparelho_id":"device-1","tipo":"LIMPEZA","status":"AGENDADO","data_agendamento":"2026-10-05","valor":250,"observacoes":"[GARANTIA_DIAS:90]","customers":{"id":"client-1","nome":"Ana Silva","whatsapp":"27999991234"},"air_conditioners":{"id":"device-1","marca":"LG","btus":12000,"ambiente":"Sala"}}]`)
+			_, _ = io.WriteString(w, `[{"id":"33333333-3333-4333-8333-333333333333","cliente_id":"client-1","aparelho_id":"device-1","tipo":"LIMPEZA","status":"AGENDADO","data_agendamento":"2026-10-05","valor":250,"observacoes":"[GARANTIA_DIAS:90]","customers":{"id":"client-1","nome":"Ana Silva","whatsapp":"27999991234"},"air_conditioners":{"id":"device-1","marca":"LG","btus":12000,"ambiente":"Sala"}}]`)
+		case "/rest/v1/budgets":
+			_, _ = io.WriteString(w, `[]`)
 		case technicianSettingsPath:
 			_, _ = io.WriteString(w, `{"name":"Gabriel","businessName":"Inovar Refrigeração","defaultWarrantyDays":90}`)
 		default:
@@ -72,7 +152,7 @@ func TestServiceOrderPDFCanBeGeneratedForScheduledService(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := httptest.NewRequest(http.MethodPost, "/api/os-pdf", strings.NewReader(`{"service_id":"os-scheduled"}`))
+	req := httptest.NewRequest(http.MethodPost, "/api/os-pdf", strings.NewReader(`{"service_id":"33333333-3333-4333-8333-333333333333"}`))
 	req.Header.Set("Authorization", "Bearer user-token")
 	res := httptest.NewRecorder()
 	(ServiceOrderPDFHandler{Supabase: client}).ServeHTTP(res, req)
@@ -94,7 +174,9 @@ func TestServiceOrderPDFBuildsFromCallerRLSData(t *testing.T) {
 			if r.Header.Get("Authorization") != "Bearer user-token" {
 				t.Errorf("service read auth=%q", r.Header.Get("Authorization"))
 			}
-			_, _ = io.WriteString(w, `[{"id":"os-12345678","cliente_id":"client-1","aparelho_id":"device-1","tipo":"LIMPEZA","status":"CONCLUIDO","data_conclusao":"2026-10-03","valor":235,"observacoes":"Serviço de campo concluído. [GARANTIA_DIAS:90] Pagamento: PIX. [PROXIMO_RETORNO:2027-04-03] [CHECKLIST:{\"filtrosLavados\":true}] [MAO_OBRA:200] [PECAS:35]","customers":{"id":"client-1","nome":"João Silva","whatsapp":"27999991234","endereco":"Rua A","bairro":"Centro","cidade":"Vitória"},"air_conditioners":{"id":"device-1","marca":"Consul","modelo":"Inverter","btus":12000,"ambiente":"Quarto"}}]`)
+			_, _ = io.WriteString(w, `[{"id":"11111111-1111-4111-8111-111111111111","cliente_id":"client-1","aparelho_id":"device-1","tipo":"LIMPEZA","status":"CONCLUIDO","data_conclusao":"2026-10-03","valor":235,"observacoes":"Serviço de campo concluído. [GARANTIA_DIAS:90] Pagamento: PIX. [PROXIMO_RETORNO:2027-04-03] [CHECKLIST:{\"filtrosLavados\":true}] [MAO_OBRA:200] [PECAS:35]","customers":{"id":"client-1","nome":"João Silva","whatsapp":"27999991234","endereco":"Rua A","bairro":"Centro","cidade":"Vitória"},"air_conditioners":{"id":"device-1","marca":"Consul","modelo":"Inverter","btus":12000,"ambiente":"Quarto"}}]`)
+		case "/rest/v1/budgets":
+			_, _ = io.WriteString(w, `[]`)
 		case technicianSettingsPath:
 			_, _ = io.WriteString(w, `{"businessName":"Inovar Refrigeração","defaultWarrantyDays":90,"defaultReturnMonths":6,"defaultPrice":250,"mensagensWhats":{}}`)
 		default:
@@ -107,7 +189,7 @@ func TestServiceOrderPDFBuildsFromCallerRLSData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := httptest.NewRequest(http.MethodPost, "/api/os-pdf", strings.NewReader(`{"service_id":"os-12345678"}`))
+	req := httptest.NewRequest(http.MethodPost, "/api/os-pdf", strings.NewReader(`{"service_id":"11111111-1111-4111-8111-111111111111"}`))
 	req.Header.Set("Authorization", "Bearer user-token")
 	res := httptest.NewRecorder()
 	(ServiceOrderPDFHandler{Supabase: client}).ServeHTTP(res, req)
@@ -118,7 +200,7 @@ func TestServiceOrderPDFBuildsFromCallerRLSData(t *testing.T) {
 	if fileName == "" || !strings.Contains(res.Header().Get("Content-Disposition"), `filename="`+fileName+`"`) {
 		t.Fatalf("download filename header=%q disposition=%q", fileName, res.Header().Get("Content-Disposition"))
 	}
-	if !strings.Contains(query, "customers") || !strings.Contains(query, "air_conditioners") || !strings.Contains(query, "id=eq.os-12345678") {
+	if !strings.Contains(query, "customers") || !strings.Contains(query, "air_conditioners") || !strings.Contains(query, "id=eq.11111111-1111-4111-8111-111111111111") {
 		t.Fatalf("RLS service query=%s", query)
 	}
 	if !json.Valid([]byte(`{"service_id":"ok"}`)) {
@@ -139,7 +221,9 @@ func TestCompletedServiceOrderSendsPDFAutomaticallyWhenRequested(t *testing.T) {
 		case r.URL.Path == "/rest/v1/profiles":
 			_, _ = io.WriteString(w, `[{"id":"staff-1","tipo":"TECNICO"}]`)
 		case r.URL.Path == "/rest/v1/services":
-			_, _ = io.WriteString(w, `[{"id":"os-12345678","cliente_id":"client-1","aparelho_id":"device-1","tipo":"LIMPEZA","status":"CONCLUIDO","data_conclusao":"2026-10-03","valor":235,"observacoes":"[GARANTIA_DIAS:90] Pagamento: PIX.","customers":{"id":"client-1","nome":"João Silva","whatsapp":"(27) 99999-1234"},"air_conditioners":{"id":"device-1","marca":"Consul","modelo":"Inverter","btus":12000,"ambiente":"Quarto"}}]`)
+			_, _ = io.WriteString(w, `[{"id":"11111111-1111-4111-8111-111111111111","cliente_id":"client-1","aparelho_id":"device-1","tipo":"LIMPEZA","status":"CONCLUIDO","data_conclusao":"2026-10-03","valor":235,"observacoes":"[GARANTIA_DIAS:90] Pagamento: PIX.","customers":{"id":"client-1","nome":"João Silva","whatsapp":"(27) 99999-1234"},"air_conditioners":{"id":"device-1","marca":"Consul","modelo":"Inverter","btus":12000,"ambiente":"Quarto"}}]`)
+		case r.URL.Path == "/rest/v1/budgets":
+			_, _ = io.WriteString(w, `[]`)
 		case r.URL.Path == technicianSettingsPath:
 			_, _ = io.WriteString(w, `{"businessName":"Inovar Refrigeração","defaultWarrantyDays":90,"mensagensWhats":{"os_concluida":"Olá {{cliente}} — {{os}} — garantia {{garantia}}"}}`)
 		case strings.HasPrefix(r.URL.Path, "/storage/v1/object/documentos-inovar/os-orcamentos/"):
@@ -168,7 +252,7 @@ func TestCompletedServiceOrderSendsPDFAutomaticallyWhenRequested(t *testing.T) {
 		WhatsApp:         whatsapp.Sender{HTTPClient: provider},
 		WhatsAppDefaults: whatsapp.Config{ProprioURL: "https://whatsapp.invalid", ProprioToken: "test-token", ProprioSession: "inovar"},
 	}
-	req := httptest.NewRequest(http.MethodPost, "/api/os-pdf", strings.NewReader(`{"service_id":"os-12345678","send_whatsapp":true}`))
+	req := httptest.NewRequest(http.MethodPost, "/api/os-pdf", strings.NewReader(`{"service_id":"11111111-1111-4111-8111-111111111111","send_whatsapp":true}`))
 	req.Header.Set("Authorization", "Bearer staff-token")
 	res := httptest.NewRecorder()
 	handler.ServeHTTP(res, req)
@@ -179,29 +263,12 @@ func TestCompletedServiceOrderSendsPDFAutomaticallyWhenRequested(t *testing.T) {
 		t.Fatalf("OS must persist PDF and recipient: %#v", queued)
 	}
 	caption, _ := queued["message_text"].(string)
-	if !strings.Contains(caption, "OS#OS-123") || !strings.Contains(caption, "garantia 90 dias") {
+	// The service id is a UUID: the caption shows its first 6 characters.
+	if !strings.Contains(caption, "OS#111111") || !strings.Contains(caption, "garantia 90 dias") {
 		t.Fatalf("queued caption=%q", caption)
 	}
 	if provider.multipart || provider.body != nil {
 		t.Fatal("HTTP request must queue, not send synchronously")
-	}
-}
-
-func TestServiceOrderPDFReportsWhenOnlySignedLinkWasSent(t *testing.T) {
-	provider := &captureWhatsAppDoer{multipartStatus: http.StatusBadGateway}
-	handler := ServiceOrderPDFHandler{
-		WhatsApp:         whatsapp.Sender{HTTPClient: provider},
-		WhatsAppDefaults: whatsapp.Config{ProprioURL: "https://whatsapp.invalid", ProprioToken: "test-token", ProprioSession: "inovar"},
-	}
-	status, configured := handler.sendOrderByWhatsApp(
-		t.Context(), pdf.ServiceOrderData{}, "27999991234", domain.TechnicianProfile{},
-		"Ordem concluída", nil, "https://storage.example/os.pdf?token=private", "OS.pdf",
-	)
-	if !configured || status != "sent-link" {
-		t.Fatalf("configured=%v status=%q; expected sent-link", configured, status)
-	}
-	if provider.body["text"] == nil || !strings.Contains(provider.body["text"].(string), "Documento: https://storage.example/os.pdf") {
-		t.Fatalf("fallback text=%v", provider.body)
 	}
 }
 

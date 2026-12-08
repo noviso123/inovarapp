@@ -356,6 +356,34 @@ func TestAccountTeamActionsRejectCustomersAndMissingSessions(t *testing.T) {
 	}
 }
 
+func TestAccountResetRejectsCustomerBeforeServiceRoleReads(t *testing.T) {
+	// D-09: redefinir_cliente usa service_role para ler o cliente
+	// (findCustomer), ler o perfil (findAccountProfile) e redefinir a
+	// senha no Auth Admin (UpdateAdminUser). O único controle é o portão
+	// de papel em authorizedTeamCaller — um CLIENTE não pode alcançar
+	// nenhuma dessas leituras/escritas privilegiadas.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth/v1/user":
+			_, _ = io.WriteString(w, `{"id":"customer-1"}`)
+		case "/rest/v1/profiles":
+			_, _ = io.WriteString(w, `[{"id":"customer-1","tipo":"CLIENTE"}]`)
+		default:
+			t.Errorf("D-09: cliente alcançou operação privilegiada: %s %s", r.Method, r.URL.String())
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	handler := AccountsHandler{Supabase: accountTestClient(t, server)}
+	request := httptest.NewRequest(http.MethodPost, "/api/contas", strings.NewReader(`{"acao":"redefinir_cliente","customer_id":"customer-9"}`))
+	request.Header.Set("Authorization", "Bearer valid-customer-token")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "Somente técnicos e administradores") {
+		t.Fatalf("customer reset response = %d %s", response.Code, response.Body.String())
+	}
+}
+
 func TestResetCustomerPasswordPreservesMetadataAndForcesChange(t *testing.T) {
 	var updatedBody map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -441,7 +469,9 @@ func TestAccountsValidationAndDuplicateEmailContract(t *testing.T) {
 	}
 
 	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/contas", strings.NewReader(`{"acao":"minha_conta","email":"cliente@example.com","senha":"123456","nome":"Cliente"}`)))
+	// The duplicate-email case needs a strong password so it reaches the
+	// backend: a weak one is rejected by validation first (W-04).
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/contas", strings.NewReader(`{"acao":"minha_conta","email":"cliente@example.com","senha":"Frio!2026#Ar","nome":"Cliente"}`)))
 	var result accountResponse
 	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)
@@ -460,4 +490,63 @@ func accountTestClient(t *testing.T, server *httptest.Server) *supabase.Client {
 		t.Fatal(err)
 	}
 	return client
+}
+
+func TestWeakPasswordReasonBlocksCommonSequentialAndPersonal(t *testing.T) {
+	cases := []struct {
+		password, email, name string
+		weak                  bool
+	}{
+		{"123456", "joao@example.com", "João Silva", true},
+		{"Senha123", "joao@example.com", "João Silva", true},
+		{"qwerty123", "joao@example.com", "João Silva", true},
+		{"abcd1234", "joao@example.com", "João Silva", true},
+		{"4321xyz!", "joao@example.com", "João Silva", true},
+		{"aaaa5678!", "joao@example.com", "João Silva", true},
+		{"curta", "joao@example.com", "João Silva", true},
+		{"joao2026!", "joao@example.com", "João Silva", true},
+		{"Silva!2026", "joao@example.com", "João Silva", true},
+		{"joao@example.com", "joao@example.com", "João Silva", true},
+		{"Frio!2026#Ar", "joao@example.com", "João Silva", false},
+		{"X9!mQ2#zP7w", "joao@example.com", "João Silva", false},
+	}
+	for _, tc := range cases {
+		if got := weakPasswordReason(tc.password, tc.email, tc.name); (got != "") != tc.weak {
+			t.Errorf("weakPasswordReason(%q) = %q, want weak=%v", tc.password, got, tc.weak)
+		}
+	}
+}
+
+func TestTechnicianAccountRejectsWeakSuppliedPassword(t *testing.T) {
+	adminCreated := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth/v1/user":
+			_, _ = io.WriteString(w, `{"id":"tech-1"}`)
+		case "/rest/v1/profiles":
+			_, _ = io.WriteString(w, `[{"id":"tech-1","tipo":"TECNICO"}]`)
+		case "/auth/v1/admin/users":
+			adminCreated = true
+			_, _ = io.WriteString(w, `{"id":"new-client"}`)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.String())
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	handler := AccountsHandler{Supabase: accountTestClient(t, server)}
+	for _, weak := range []string{"123456", "senha123", "cliente2026!"} {
+		body, _ := json.Marshal(map[string]string{"acao": "do_tecnico", "email": "cliente@example.com", "nome": "João Silva", "senha": weak, "telefone": "27999991234"})
+		request := httptest.NewRequest(http.MethodPost, "/api/contas", strings.NewReader(string(body)))
+		request.Header.Set("Authorization", "Bearer user-token")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("password %q: status=%d body=%s, want 400", weak, response.Code, response.Body.String())
+		}
+	}
+	if adminCreated {
+		t.Fatal("weak password reached account creation")
+	}
 }

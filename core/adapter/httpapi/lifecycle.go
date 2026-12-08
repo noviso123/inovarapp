@@ -47,25 +47,25 @@ func (h ServiceHistoryHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		query := url.Values{"select": {"*"}, "order": {"data.desc"}}
 		if r.URL.Query().Get("origem") == "timeline-services" {
 			query = url.Values{"select": {"id,cliente_id,aparelho_id,data_solicitacao,data_agendamento,data_inicio,data_conclusao,data_cancelamento,motivo_cancelamento,descricao,problema,tipo,status,valor,observacoes"}, "order": {"data_solicitacao.desc"}}
-			forwardUserResource(w, r, h.Supabase, "/rest/v1/services?"+query.Encode(), http.MethodGet, nil, "", false)
+			forwardUserResourcePaged(w, r, h.Supabase, "/rest/v1/services?"+query.Encode())
 			return
 		}
 		if r.URL.Query().Get("origem") == "services" {
 			query = url.Values{"select": {"id,cliente_id,aparelho_id,data_agendamento,data_conclusao,descricao,tipo,status,valor,observacoes"}, "status": {"eq.CONCLUIDO"}, "order": {"data_agendamento.desc"}}
-			forwardUserResource(w, r, h.Supabase, "/rest/v1/services?"+query.Encode(), http.MethodGet, nil, "", false)
+			forwardUserResourcePaged(w, r, h.Supabase, "/rest/v1/services?"+query.Encode())
 			return
 		}
 		if r.URL.Query().Get("origem") == "retornos" {
 			query = url.Values{"select": {"id,cliente_id,aparelho_id,data_agendamento,data_conclusao,tipo,status,observacoes"}, "status": {"eq.CONCLUIDO"}, "order": {"data_conclusao.desc.nullslast,data_agendamento.desc"}}
-			forwardUserResource(w, r, h.Supabase, "/rest/v1/services?"+query.Encode(), http.MethodGet, nil, "", false)
+			forwardUserResourcePaged(w, r, h.Supabase, "/rest/v1/services?"+query.Encode())
 			return
 		}
 		if r.URL.Query().Get("origem") == "retornos-avulsos" {
 			query = url.Values{"select": {"id,service_id,cliente_id,aparelho_id,data,descricao,problema,diagnostico,solucao,pecas_utilizadas,observacoes,valor"}, "order": {"data.desc"}}
-			forwardUserResource(w, r, h.Supabase, "/rest/v1/service_history?"+query.Encode(), http.MethodGet, nil, "", false)
+			forwardUserResourcePaged(w, r, h.Supabase, "/rest/v1/service_history?"+query.Encode())
 			return
 		}
-		forwardUserResource(w, r, h.Supabase, "/rest/v1/service_history?"+query.Encode(), http.MethodGet, nil, "", false)
+		forwardUserResourcePaged(w, r, h.Supabase, "/rest/v1/service_history?"+query.Encode())
 	case http.MethodPost:
 		var fields map[string]json.RawMessage
 		var ok bool

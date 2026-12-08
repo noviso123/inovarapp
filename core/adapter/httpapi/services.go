@@ -2,12 +2,15 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"github.com/google/uuid"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -51,7 +54,7 @@ var serviceCreateFields = func() map[string]bool {
 
 var appointmentFields = map[string]bool{
 	"service_id": true, "cliente_id": true, "data": true, "hora": true,
-	"status": true, "observacoes": true,
+	"status": true, "observacoes": true, "duracao_minutos": true,
 }
 
 func (h ServicesHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -67,7 +70,21 @@ func (h ServicesHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		query := url.Values{"select": {"*,customers:cliente_id(id,nome,whatsapp,endereco,bairro,cidade,estado),air_conditioners:aparelho_id(id,marca,modelo,btus,ambiente)"}, "order": {"data_solicitacao.desc"}}
-		forwardUserResource(w, r, h.Supabase, "/rest/v1/services?"+query.Encode(), http.MethodGet, nil, "", false)
+		if caller.Role == domain.RoleCustomer {
+			// D-03: CLIENTE só vê os próprios serviços — o RLS não é a
+			// única fronteira; o filtro vai na query do servidor.
+			customerID, ok := clientIDForList(r.Context(), w, h.Supabase, caller)
+			if !ok {
+				return
+			}
+			if customerID == "" {
+				writeEmptyJSONArray(w)
+				return
+			}
+			query.Set("cliente_id", "eq."+customerID)
+		}
+		// D-10: paginação em vez do select único (teto silencioso de 1000).
+		forwardUserResourcePaged(w, r, h.Supabase, "/rest/v1/services?"+query.Encode())
 	case http.MethodPost:
 		if !isTeamRole(caller.Role) {
 			writeResourceJSON(w, http.StatusForbidden, map[string]string{"error": "Somente a equipe pode cadastrar serviços por esta rota"})
@@ -127,7 +144,7 @@ type CustomerServicesHandler struct {
 }
 
 func (h CustomerServicesHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+	if r.Method != http.MethodGet && r.Method != http.MethodPost && r.Method != http.MethodPatch {
 		writeResourceJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "Método não permitido"})
 		return
 	}
@@ -158,12 +175,15 @@ func (h CustomerServicesHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if len(customers) == 0 {
-		if r.Method == http.MethodPost {
+		if r.Method == http.MethodPost || r.Method == http.MethodPatch {
 			writeResourceJSON(w, http.StatusConflict, map[string]string{"error": "Não foi possível identificar seu cadastro."})
 			return
 		}
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_, _ = io.WriteString(w, "[]")
+		writeEmptyJSONArray(w)
+		return
+	}
+	if r.Method == http.MethodPatch {
+		h.cancelCustomerService(w, r, customers[0].ID)
 		return
 	}
 	if r.Method == http.MethodPost {
@@ -216,7 +236,64 @@ func (h CustomerServicesHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	query := url.Values{"select": {"*"}, "cliente_id": {"eq." + customers[0].ID}, "order": {"data_solicitacao.desc"}}
-	forwardUserResource(w, r, h.Supabase, "/rest/v1/services?"+query.Encode(), http.MethodGet, nil, "", false)
+	// D-10: paginação em vez do select único (teto silencioso de 1000).
+	forwardUserResourcePaged(w, r, h.Supabase, "/rest/v1/services?"+query.Encode())
+}
+
+// cancelCustomerService lets a client cancel their own service (W-17).
+// Only CANCELADO is accepted, and only for a service whose cliente_id
+// matches the resolved customer. The write goes through the service
+// role: the services_update RLS policy allows only admin/technician,
+// so a client JWT could never update the row itself — the backend is
+// the trust boundary here, and the ownership check below is what makes
+// the service-role write safe.
+func (h CustomerServicesHandler) cancelCustomerService(w http.ResponseWriter, r *http.Request, customerID string) {
+	mutation, ok := decodeResourceMutation(w, r, map[string]bool{"status": true, "motivo_cancelamento": true})
+	if !ok {
+		return
+	}
+	if mutation.ID == "" {
+		writeResourceJSON(w, http.StatusBadRequest, map[string]string{"error": "Atendimento não informado"})
+		return
+	}
+	if status := strings.ToUpper(strings.TrimSpace(fieldString(mutation.Fields["status"]))); status != "CANCELADO" {
+		writeResourceJSON(w, http.StatusBadRequest, map[string]string{"error": "O cliente só pode cancelar o atendimento"})
+		return
+	}
+	ownedQuery := url.Values{"select": {"id,status"}, "id": {"eq." + mutation.ID}, "cliente_id": {"eq." + customerID}, "limit": {"1"}}
+	owned, err := h.Supabase.ServiceRequest(r.Context(), "/rest/v1/services?"+ownedQuery.Encode(), supabase.RequestOptions{Method: http.MethodGet})
+	if err != nil || owned.StatusCode != http.StatusOK {
+		writeResourceJSON(w, http.StatusBadGateway, map[string]string{"error": "Não foi possível carregar o atendimento."})
+		return
+	}
+	var rows []struct {
+		ID     string `json:"id"`
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(owned.Body, &rows); err != nil || len(rows) != 1 {
+		writeResourceJSON(w, http.StatusNotFound, map[string]string{"error": "Atendimento não encontrado"})
+		return
+	}
+	if strings.ToUpper(strings.TrimSpace(rows[0].Status)) == "CANCELADO" {
+		writeResourceJSON(w, http.StatusConflict, map[string]string{"error": "Este atendimento já está cancelado."})
+		return
+	}
+	body := map[string]any{
+		"status": "CANCELADO", "data_cancelamento": time.Now().In(domain.SaoPauloLocation()).Format("2006-01-02"),
+	}
+	if reason := strings.TrimSpace(fieldString(mutation.Fields["motivo_cancelamento"])); reason != "" {
+		body["motivo_cancelamento"] = reason
+	}
+	updated, err := h.Supabase.ServiceRequest(r.Context(), resourceByID("services", "id", mutation.ID), supabase.RequestOptions{Method: http.MethodPatch, Body: body, Prefer: "return=minimal"})
+	if err != nil || updated.StatusCode < http.StatusOK || updated.StatusCode >= http.StatusMultipleChoices {
+		writeResourceJSON(w, http.StatusBadGateway, map[string]string{"error": "Não foi possível cancelar o atendimento."})
+		return
+	}
+	_ = whatsappqueue.CancelPendingBySource(r.Context(), h.Supabase, "servico", mutation.ID, "Atendimento cancelado pelo cliente; aviso pendente cancelado")
+	if h.Notifier != nil {
+		h.Notifier.NotifyTeam(r.Context(), "Atendimento cancelado pelo cliente", "Um cliente cancelou um atendimento — confira a Central de Atendimento.")
+	}
+	writeResourceJSON(w, http.StatusOK, map[string]any{"ok": true, "mensagem": "Atendimento cancelado. Se precisar, solicite um novo atendimento pelo app."})
 }
 
 func validCustomerServiceType(serviceType string) bool {
@@ -246,7 +323,29 @@ func (h AppointmentsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		query := url.Values{"select": {"*"}, "order": {"data.asc"}}
-		forwardUserResource(w, r, h.Supabase, "/rest/v1/appointments?"+query.Encode(), http.MethodGet, nil, "", false)
+		if caller.Role == domain.RoleCustomer {
+			// D-03: CLIENTE só vê os agendamentos dos próprios serviços.
+			customerID, ok := clientIDForList(r.Context(), w, h.Supabase, caller)
+			if !ok {
+				return
+			}
+			if customerID == "" {
+				writeEmptyJSONArray(w)
+				return
+			}
+			serviceIDs, err := clientServiceIDs(r.Context(), h.Supabase, caller, customerID)
+			if err != nil {
+				writeResourceJSON(w, http.StatusBadGateway, map[string]string{"error": "Não foi possível carregar os agendamentos."})
+				return
+			}
+			if len(serviceIDs) == 0 {
+				writeEmptyJSONArray(w)
+				return
+			}
+			query.Set("service_id", "in.("+strings.Join(serviceIDs, ",")+")")
+		}
+		// D-10: paginação em vez do select único (teto silencioso de 1000).
+		forwardUserResourcePaged(w, r, h.Supabase, "/rest/v1/appointments?"+query.Encode())
 	case http.MethodPost:
 		if !isTeamRole(caller.Role) {
 			writeResourceJSON(w, http.StatusForbidden, map[string]string{"error": "Somente a equipe pode criar agendamentos"})
@@ -254,6 +353,17 @@ func (h AppointmentsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		fields, ok := decodeResourceFields(w, r, appointmentFields)
 		if !ok {
+			return
+		}
+		if err := validateAppointmentFields(fields, true); err != nil {
+			writeResourceJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if conflict, err := h.appointmentConflict(r.Context(), supabase.BearerToken(r.Header.Get("Authorization")), fieldString(fields["data"]), fieldString(fields["hora"]), appointmentDurationMinutes(fields), ""); err != nil {
+			writeResourceJSON(w, http.StatusBadGateway, map[string]string{"error": "Não foi possível verificar conflitos de agenda"})
+			return
+		} else if conflict {
+			writeResourceJSON(w, http.StatusConflict, map[string]string{"error": "Já existe um agendamento para essa data e hora"})
 			return
 		}
 		if forwardUserResource(w, r, h.Supabase, "/rest/v1/appointments", http.MethodPost, fields, "", true) {
@@ -272,7 +382,47 @@ func (h AppointmentsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeResourceJSON(w, http.StatusBadRequest, map[string]string{"error": "Agendamento não informado"})
 			return
 		}
+		if err := validateAppointmentFields(mutation.Fields, false); err != nil {
+			writeResourceJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if date, hour, changed := appointmentSlotChange(mutation.Fields); changed {
+			if date != "" && hour != "" {
+				if conflict, err := h.appointmentConflict(r.Context(), supabase.BearerToken(r.Header.Get("Authorization")), date, hour, appointmentDurationMinutes(mutation.Fields), mutation.ServiceID); err != nil {
+					writeResourceJSON(w, http.StatusBadGateway, map[string]string{"error": "Não foi possível verificar conflitos de agenda"})
+					return
+				} else if conflict {
+					writeResourceJSON(w, http.StatusConflict, map[string]string{"error": "Já existe um agendamento para essa data e hora"})
+					return
+				}
+			}
+		}
 		if forwardUserResource(w, r, h.Supabase, resourceByID("appointments", "service_id", mutation.ServiceID), http.MethodPatch, mutation.Fields, "", true) {
+			if appointmentQueueMustBeCancelled(mutation.Fields) {
+				_ = whatsappqueue.CancelPendingBySource(r.Context(), h.Supabase, "servico", mutation.ServiceID, "Agendamento alterado ou encerrado; aviso anterior cancelado")
+			}
+			syncMaintenanceAfterMutation(r.Context(), h.ScheduleMaintenance)
+		}
+	case http.MethodDelete:
+		if !isTeamRole(caller.Role) {
+			writeResourceJSON(w, http.StatusForbidden, map[string]string{"error": "Somente a equipe pode excluir agendamentos"})
+			return
+		}
+		mutation, ok := decodeResourceMutation(w, r, nil)
+		if !ok {
+			return
+		}
+		serviceID := mutation.ServiceID
+		key := "service_id"
+		if serviceID == "" {
+			serviceID, key = mutation.ID, "id"
+		}
+		if serviceID == "" {
+			writeResourceJSON(w, http.StatusBadRequest, map[string]string{"error": "Agendamento não informado"})
+			return
+		}
+		if forwardUserResource(w, r, h.Supabase, resourceByID("appointments", key, serviceID), http.MethodDelete, nil, "return=minimal", false) {
+			_ = whatsappqueue.CancelPendingBySource(r.Context(), h.Supabase, "servico", serviceID, "Agendamento excluído; aviso pendente cancelado")
 			syncMaintenanceAfterMutation(r.Context(), h.ScheduleMaintenance)
 		}
 	default:
@@ -282,6 +432,232 @@ func (h AppointmentsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func isTeamRole(role domain.Role) bool {
 	return role == domain.RoleAdmin || role == domain.RoleTechnician
+}
+
+// writeEmptyJSONArray devolve uma lista vazia (D-03: CLIENTE sem cadastro
+// ou sem serviços vê lista vazia, nunca linhas de outro cliente).
+func writeEmptyJSONArray(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_, _ = io.WriteString(w, "[]")
+}
+
+// clientIDForList resolve o customers.id do chamador CLIENTE (D-03).
+// Devolve ("", true) quando não há um único cadastro (lista vazia) e
+// ("", false) após escrever a resposta de erro, quando a busca falhou.
+func clientIDForList(ctx context.Context, w http.ResponseWriter, client *supabase.Client, caller supabase.Caller) (string, bool) {
+	customerID, err := callerCustomerIDFor(ctx, client, caller)
+	if err != nil {
+		writeResourceJSON(w, http.StatusBadGateway, map[string]string{"error": "Não foi possível carregar as solicitações."})
+		return "", false
+	}
+	return customerID, true
+}
+
+// clientServiceIDs devolve os ids dos serviços do cliente (D-03), lidos
+// com o JWT do chamador (RLS continua valendo) e com paginação (D-10).
+func clientServiceIDs(ctx context.Context, client *supabase.Client, caller supabase.Caller, customerID string) ([]string, error) {
+	query := url.Values{"select": {"id"}, "cliente_id": {"eq." + customerID}}
+	rows, err := client.UserReadAllRows(ctx, caller.Token, "/rest/v1/services?"+query.Encode())
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(rows))
+	for _, raw := range rows {
+		var row struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(raw, &row); err != nil || row.ID == "" {
+			continue
+		}
+		ids = append(ids, row.ID)
+	}
+	return ids, nil
+}
+
+// appointmentStatuses are the only status values the backend accepts for
+// appointments (W-09). Anything else is rejected before reaching Supabase.
+var appointmentStatuses = map[string]bool{
+	"AGENDADO": true, "PENDENTE": true, "EM_ANDAMENTO": true,
+	"CONCLUIDO": true, "CANCELADO": true,
+}
+
+func fieldString(raw json.RawMessage) string {
+	var value string
+	if json.Unmarshal(raw, &value) != nil {
+		return ""
+	}
+	return value
+}
+
+// validateAppointmentFields checks the date/time/status of an appointment
+// before it reaches Supabase (W-09). On create every field is required;
+// on update only the fields being changed are checked.
+func validateAppointmentFields(fields map[string]json.RawMessage, create bool) error {
+	if create {
+		for _, required := range []string{"service_id", "data", "hora"} {
+			if strings.TrimSpace(fieldString(fields[required])) == "" {
+				return errors.New("agendamento precisa de serviço, data e hora")
+			}
+		}
+	}
+	if raw, exists := fields["data"]; exists {
+		date := fieldString(raw)
+		parsed, err := time.Parse("2006-01-02", date)
+		if err != nil || parsed.Format("2006-01-02") != date {
+			return errors.New("data do agendamento inválida (use AAAA-MM-DD)")
+		}
+		today := time.Now().In(domain.SaoPauloLocation()).Format("2006-01-02")
+		if date < today {
+			return errors.New("a data do agendamento não pode estar no passado")
+		}
+	}
+	if raw, exists := fields["hora"]; exists {
+		hour := fieldString(raw)
+		parsed, err := time.Parse("15:04", hour)
+		if err != nil || parsed.Format("15:04") != hour {
+			return errors.New("hora do agendamento inválida (use HH:MM)")
+		}
+	}
+	if raw, exists := fields["status"]; exists {
+		status := strings.ToUpper(strings.TrimSpace(fieldString(raw)))
+		if !appointmentStatuses[status] {
+			return errors.New("status do agendamento inválido")
+		}
+	}
+	if raw, exists := fields["duracao_minutos"]; exists {
+		minutes, ok := parseDurationMinutes(raw)
+		if !ok || minutes < 15 || minutes > 480 {
+			return errors.New("duração do agendamento inválida (15 a 480 minutos)")
+		}
+	}
+	return nil
+}
+
+// parseDurationMinutes lê a duração em minutos de um campo JSON (número
+// ou string numérica). Devolve false quando o valor não é um inteiro.
+func parseDurationMinutes(raw json.RawMessage) (int, bool) {
+	var minutes int
+	if err := json.Unmarshal(raw, &minutes); err == nil {
+		return minutes, true
+	}
+	var text string
+	if err := json.Unmarshal(raw, &text); err != nil {
+		return 0, false
+	}
+	minutes, err := strconv.Atoi(strings.TrimSpace(text))
+	return minutes, err == nil
+}
+
+// appointmentDurationMinutes devolve a duração pedida nos campos (0 quando
+// ausente — o padrão de 2h vale). A validação já rejeitou valores fora de
+// 15–480 antes desta chamada.
+func appointmentDurationMinutes(fields map[string]json.RawMessage) int {
+	raw, exists := fields["duracao_minutos"]
+	if !exists {
+		return 0
+	}
+	minutes, ok := parseDurationMinutes(raw)
+	if !ok {
+		return 0
+	}
+	return minutes
+}
+
+// appointmentSlotChange reports the date/time an update is moving the
+// appointment to. When only one half changes, the other half is unknown
+// to this handler (it lives in the stored row) and the caller must resolve
+// it; here only the fully-known case is checked.
+func appointmentSlotChange(fields map[string]json.RawMessage) (date, hour string, changed bool) {
+	_, dateChanged := fields["data"]
+	_, hourChanged := fields["hora"]
+	if !dateChanged && !hourChanged {
+		return "", "", false
+	}
+	if dateChanged && hourChanged {
+		return fieldString(fields["data"]), fieldString(fields["hora"]), true
+	}
+	return "", "", false
+}
+
+// appointmentConflict reports whether another appointment overlaps the
+// requested slot (W-09, upgraded by W-17). Each appointment lasts its own
+// duracao_minutos (migration Fase 3; linhas legadas sem a coluna usam o
+// padrão de 2h), so the check compares intervals, not just exact times:
+// a 10:00 appointment of 30 min blocks 10:00–10:30.
+func (h AppointmentsHandler) appointmentConflict(ctx context.Context, token, date, hour string, durationMinutes int, excludeServiceID string) (bool, error) {
+	newStart, err := parseAppointmentHour(hour)
+	if err != nil {
+		return false, err
+	}
+	newDuration := domain.DefaultAppointmentDuration
+	if durationMinutes > 0 {
+		newDuration = time.Duration(durationMinutes) * time.Minute
+	}
+	newEnd := newStart.Add(newDuration)
+	query := url.Values{
+		"select": {"service_id,hora,duracao_minutos"}, "data": {"eq." + date}, "limit": {"100"},
+	}
+	result, err := h.Supabase.UserRequest(ctx, token, "/rest/v1/appointments?"+query.Encode(), supabase.RequestOptions{Method: http.MethodGet})
+	if err != nil {
+		return false, err
+	}
+	if result.StatusCode < http.StatusOK || result.StatusCode >= http.StatusMultipleChoices {
+		return false, errors.New("conflict check failed")
+	}
+	var rows []struct {
+		ServiceID       string `json:"service_id"`
+		Hour            string `json:"hora"`
+		DurationMinutes *int   `json:"duracao_minutos"`
+	}
+	if err := json.Unmarshal(result.Body, &rows); err != nil {
+		return false, err
+	}
+	for _, row := range rows {
+		if row.ServiceID == excludeServiceID {
+			continue
+		}
+		otherStart, err := parseAppointmentHour(row.Hour)
+		if err != nil {
+			continue
+		}
+		otherDuration := domain.DefaultAppointmentDuration
+		if row.DurationMinutes != nil && *row.DurationMinutes >= 15 && *row.DurationMinutes <= 480 {
+			otherDuration = time.Duration(*row.DurationMinutes) * time.Minute
+		}
+		otherEnd := otherStart.Add(otherDuration)
+		if newStart.Before(otherEnd) && otherStart.Before(newEnd) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// parseAppointmentHour parses the HH:MM (or HH:MM:SS) stored for an
+// appointment into a time on the zero date, for interval comparison.
+func parseAppointmentHour(hour string) (time.Time, error) {
+	trimmed := strings.TrimSpace(hour)
+	if parsed, err := time.Parse("15:04", trimmed); err == nil {
+		return parsed, nil
+	}
+	return time.Parse("15:04:05", trimmed)
+}
+
+// appointmentQueueMustBeCancelled mirrors serviceQueueMustBeCancelled for
+// appointment fields: a date/time move or a status leaving AGENDADO
+// invalidates the pending WhatsApp reminders for that service.
+func appointmentQueueMustBeCancelled(fields map[string]json.RawMessage) bool {
+	if _, changed := fields["data"]; changed {
+		return true
+	}
+	if _, changed := fields["hora"]; changed {
+		return true
+	}
+	if raw, exists := fields["status"]; exists {
+		if status := strings.ToUpper(strings.TrimSpace(fieldString(raw))); status != "AGENDADO" {
+			return true
+		}
+	}
+	return false
 }
 
 func decodeResourceFields(w http.ResponseWriter, r *http.Request, allow map[string]bool) (map[string]json.RawMessage, bool) {

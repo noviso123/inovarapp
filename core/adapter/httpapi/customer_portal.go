@@ -63,12 +63,15 @@ func (h CustomerPortalHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	}
 
 	data := &domain.CustomerPortalData{Customer: customers[0]}
-	data.Appliances, err = h.readRows(r, caller.Token, portalRowsPath("air_conditioners", customerID, ""))
+	// D-10: aparelhos, serviços e orçamentos percorrem todas as páginas
+	// (limit+offset com ordem estável) em vez de um único select truncado
+	// em 1000 linhas pelo PostgREST.
+	data.Appliances, err = h.readAllRows(r, caller.Token, portalRowsPath("air_conditioners", customerID, ""))
 	if err == nil {
-		data.Services, err = h.readRows(r, caller.Token, portalRowsPath("services", customerID, "data_solicitacao.desc"))
+		data.Services, err = h.readAllRows(r, caller.Token, portalRowsPath("services", customerID, "data_solicitacao.desc"))
 	}
 	if err == nil {
-		data.Budgets, err = h.readRows(r, caller.Token, portalRowsPath("budgets", customerID, "created_at.desc"))
+		data.Budgets, err = h.readAllRows(r, caller.Token, portalRowsPath("budgets", customerID, "created_at.desc"))
 	}
 	if err != nil {
 		writeCustomerPortalJSON(w, http.StatusBadGateway, customerPortalResponse{Error: "Não foi possível carregar os dados do portal."})
@@ -95,6 +98,24 @@ func (h CustomerPortalHandler) readRows(r *http.Request, token, path string) ([]
 	}
 	rows := []map[string]any{}
 	if err := json.Unmarshal(result.Body, &rows); err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// readAllRows is the paged variant of readRows (D-10): it walks every page
+// of the portal collection instead of trusting a single PostgREST response.
+func (h CustomerPortalHandler) readAllRows(r *http.Request, token, path string) ([]map[string]any, error) {
+	raw, err := h.Supabase.UserReadAllRows(r.Context(), token, path)
+	if err != nil {
+		return nil, err
+	}
+	encoded, err := json.Marshal(raw)
+	if err != nil {
+		return nil, err
+	}
+	rows := []map[string]any{}
+	if err := json.Unmarshal(encoded, &rows); err != nil {
 		return nil, err
 	}
 	return rows, nil

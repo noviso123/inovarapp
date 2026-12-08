@@ -120,18 +120,20 @@ func (h TeamBudgetsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	path := "/rest/v1/budgets?" + url.Values{"select": {"*"}, "order": {"created_at.desc"}}.Encode()
-	result, err := h.Supabase.UserRequest(r.Context(), caller.Token, path, supabase.RequestOptions{Method: http.MethodGet})
-	if err != nil || result.StatusCode != http.StatusOK {
+	// D-10: sem paginação, o PostgREST truncava em 1000 orçamentos.
+	rows, err := h.Supabase.UserReadAllRows(r.Context(), caller.Token, path)
+	if err != nil {
 		writeResourceJSON(w, http.StatusBadGateway, map[string]string{"error": "Não foi possível carregar os orçamentos"})
 		return
 	}
-	var rows []supabase.SupabaseBudget
-	if err := json.Unmarshal(result.Body, &rows); err != nil {
+	var budgetRows []supabase.SupabaseBudget
+	encoded, err := json.Marshal(rows)
+	if err != nil || json.Unmarshal(encoded, &budgetRows) != nil {
 		writeResourceJSON(w, http.StatusBadGateway, map[string]string{"error": "Resposta de orçamentos inválida"})
 		return
 	}
-	budgets := make([]domain.BudgetEstimate, 0, len(rows))
-	for _, row := range rows {
+	budgets := make([]domain.BudgetEstimate, 0, len(budgetRows))
+	for _, row := range budgetRows {
 		budgets = append(budgets, supabase.MapSupabaseBudgetToLocal(row))
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -212,36 +214,38 @@ func validBudgetDate(value string) bool {
 }
 
 func (h CustomersHandler) list(w http.ResponseWriter, r *http.Request, caller supabase.Caller) {
-	var customersResult, appliancesResult supabase.Result
+	// D-10: as duas leituras percorrem todas as páginas (limit+offset com
+	// ordem estável) em vez de um único select=* truncado em 1000 linhas.
+	var customersRows, appliancesRows []json.RawMessage
 	var customersErr, appliancesErr error
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		customersResult, customersErr = h.Supabase.UserRequest(r.Context(), caller.Token, "/rest/v1/customers?"+url.Values{
+		customersRows, customersErr = h.Supabase.UserReadAllRows(r.Context(), caller.Token, "/rest/v1/customers?"+url.Values{
 			"select": {"*"}, "order": {"nome.asc"},
-		}.Encode(), supabase.RequestOptions{Method: http.MethodGet})
+		}.Encode())
 	}()
 	go func() {
 		defer wg.Done()
-		appliancesResult, appliancesErr = h.Supabase.UserRequest(r.Context(), caller.Token, "/rest/v1/air_conditioners?select=*", supabase.RequestOptions{Method: http.MethodGet})
+		appliancesRows, appliancesErr = h.Supabase.UserReadAllRows(r.Context(), caller.Token, "/rest/v1/air_conditioners?select=*")
 	}()
 	wg.Wait()
-	if customersErr != nil || customersResult.StatusCode != http.StatusOK {
+	if customersErr != nil {
 		writeResourceJSON(w, http.StatusBadGateway, map[string]string{"error": "Não foi possível carregar os clientes"})
 		return
 	}
 	var customers []map[string]any
-	if err := json.Unmarshal(customersResult.Body, &customers); err != nil {
+	if encoded, err := json.Marshal(customersRows); err != nil || json.Unmarshal(encoded, &customers) != nil {
 		writeResourceJSON(w, http.StatusBadGateway, map[string]string{"error": "Resposta de clientes inválida"})
 		return
 	}
-	if appliancesErr != nil || appliancesResult.StatusCode != http.StatusOK {
+	if appliancesErr != nil {
 		writeResourceJSON(w, http.StatusBadGateway, map[string]string{"error": "Não foi possível carregar os aparelhos"})
 		return
 	}
 	var appliances []map[string]any
-	if err := json.Unmarshal(appliancesResult.Body, &appliances); err != nil {
+	if encoded, err := json.Marshal(appliancesRows); err != nil || json.Unmarshal(encoded, &appliances) != nil {
 		writeResourceJSON(w, http.StatusBadGateway, map[string]string{"error": "Resposta de aparelhos inválida"})
 		return
 	}

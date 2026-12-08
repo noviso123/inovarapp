@@ -9,6 +9,47 @@ import (
 	"testing"
 )
 
+func TestServiceHistoryRejectsCustomerRoleBeforeAnyDataRead(t *testing.T) {
+	// D-03 (defesa em profundidade): o histórico técnico é exclusivo da
+	// equipe. Um chamador CLIENTE deve ser rejeitado no portão de papel,
+	// antes de qualquer leitura em services/service_history — o filtro
+	// cliente_id do portal não se aplica aqui porque o cliente nem chega
+	// a ler. O filtro por cliente_id nas leituras de services/appointments
+	// sem portão de papel vive em services.go (nota para o coordenador).
+	dataRead := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth/v1/user":
+			_, _ = io.WriteString(w, `{"id":"client-1"}`)
+		case "/rest/v1/profiles":
+			_, _ = io.WriteString(w, `[{"id":"client-1","tipo":"CLIENTE"}]`)
+		default:
+			dataRead = true
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	handler := ServiceHistoryHandler{Supabase: accountTestClient(t, server)}
+	for _, target := range []string{"/api/historico", "/api/historico?origem=services", "/api/historico?origem=retornos", "/api/historico?origem=retornos-avulsos"} {
+		dataRead = false
+		request := httptest.NewRequest(http.MethodGet, target, nil)
+		request.Header.Set("Authorization", "Bearer client-token")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusForbidden || dataRead {
+			t.Fatalf("GET %s: status=%d dataRead=%v body=%s", target, response.Code, dataRead, response.Body.String())
+		}
+	}
+	dataRead = false
+	request := httptest.NewRequest(http.MethodPost, "/api/historico", strings.NewReader(`{"service_id":"svc-1","cliente_id":"client-1","data":"2026-10-03"}`))
+	request.Header.Set("Authorization", "Bearer client-token")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusForbidden || dataRead {
+		t.Fatalf("POST: status=%d dataRead=%v body=%s", response.Code, dataRead, response.Body.String())
+	}
+}
+
 func TestServiceHistoryInsertKeepsTeamJWTAndFiltersPayload(t *testing.T) {
 	var saved map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

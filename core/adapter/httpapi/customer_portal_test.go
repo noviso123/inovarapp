@@ -32,7 +32,7 @@ func TestCustomerPortalReadsOnlyOwnedRowsThroughCallerRLS(t *testing.T) {
 				t.Errorf("portal data query not scoped to linked customer: %s", r.URL)
 			}
 			paths = append(paths, r.URL.Path)
-			if r.URL.Path == "/rest/v1/services" && r.URL.Query().Get("order") != "data_solicitacao.desc" {
+			if r.URL.Path == "/rest/v1/services" && r.URL.Query().Get("order") != "data_solicitacao.desc,id.asc" {
 				t.Errorf("service ordering differs from portal contract: %s", r.URL)
 			}
 			_, _ = io.WriteString(w, `[{"id":"row-1"}]`)
