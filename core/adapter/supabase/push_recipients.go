@@ -3,8 +3,6 @@ package supabase
 import (
 	"context"
 	"encoding/json"
-	"fmt"
-	"net/http"
 	"net/url"
 )
 
@@ -12,17 +10,20 @@ import (
 // server-side fan-out after an authenticated customer action.
 func (c *Client) ListTeamProfileIDs(ctx context.Context) ([]string, error) {
 	query := url.Values{"select": {"id"}, "tipo": {"in.(ADMIN,TECNICO)"}}
-	result, err := c.ServiceRequest(ctx, "/rest/v1/profiles?"+query.Encode(), RequestOptions{Method: http.MethodGet})
+	// D-10: percorre todas as páginas em vez de um único select (o teto
+	// de 1000 do PostgREST cortaria a equipe em silêncio).
+	raw, err := c.ServiceReadAllRows(ctx, "/rest/v1/profiles?"+query.Encode())
 	if err != nil {
 		return nil, err
 	}
-	if result.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("list team push recipients returned status %d", result.StatusCode)
+	encoded, err := json.Marshal(raw)
+	if err != nil {
+		return nil, err
 	}
 	var profiles []struct {
 		ID string `json:"id"`
 	}
-	if err := json.Unmarshal(result.Body, &profiles); err != nil {
+	if err := json.Unmarshal(encoded, &profiles); err != nil {
 		return nil, err
 	}
 	ids := make([]string, 0, len(profiles))

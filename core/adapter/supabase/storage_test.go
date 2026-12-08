@@ -132,6 +132,123 @@ func openLegacyGoogleEnvelope(t *testing.T, serviceRole string, envelope struct 
 	return returnValue
 }
 
+func TestGoogleConnectionStorageUsesDedicatedKeyAndMigratesLegacy(t *testing.T) {
+	const userID, serviceRole = "22222222-2222-4222-8222-222222222222", "server-role"
+	const dedicated, previous = "dedicated-key-v2", "previous-key-v2"
+	plain := []byte(`{"accessToken":"new-access","refreshToken":"new-refresh"}`)
+
+	// Servidor em memória: GET devolve o envelope guardado, POST guarda.
+	var stored []byte
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			if stored == nil {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_, _ = w.Write(stored)
+		case http.MethodPost:
+			stored, _ = io.ReadAll(r.Body)
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.Error(w, "method", http.StatusMethodNotAllowed)
+		}
+	}))
+	defer server.Close()
+
+	openWith := func(t *testing.T, version, secret string, envelope []byte) []byte {
+		t.Helper()
+		opened, err := tryOpenGoogleEnvelope(version, secret, envelope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return opened
+	}
+
+	// 1) Com chave dedicada, o Store cifra com v2 — a legada v1 NÃO abre.
+	client, err := New(Config{URL: server.URL, AnonKey: "anon", ServiceRoleKey: serviceRole, GoogleEncryptionKey: dedicated})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.StoreGoogleConnection(t.Context(), userID, json.RawMessage(plain)); err != nil {
+		t.Fatal(err)
+	}
+	if got := openWith(t, "inovar-google-v2", dedicated, stored); string(got) != string(plain) {
+		t.Fatalf("dedicated envelope=%s", got)
+	}
+	if _, err := tryOpenGoogleEnvelope("inovar-google-v1", serviceRole, stored); err == nil {
+		t.Fatal("legacy v1 key opened a v2 envelope")
+	}
+
+	// 2) Rotação: cliente novo com chave atual diferente + anterior = a
+	// antiga lê o envelope antigo; o próximo Store re-cifra com a atual.
+	rotated, err := New(Config{URL: server.URL, AnonKey: "anon", ServiceRoleKey: serviceRole, GoogleEncryptionKey: "rotated-key-v2", GoogleEncryptionKeyPrevious: dedicated})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var connection struct {
+		AccessToken  string `json:"accessToken"`
+		RefreshToken string `json:"refreshToken"`
+	}
+	loaded, err := rotated.LoadGoogleConnection(t.Context(), userID, &connection)
+	if err != nil || !loaded || connection.AccessToken != "new-access" {
+		t.Fatalf("rotation read: loaded=%t err=%v connection=%#v", loaded, err, connection)
+	}
+	if err := rotated.StoreGoogleConnection(t.Context(), userID, connection); err != nil {
+		t.Fatal(err)
+	}
+	if got := openWith(t, "inovar-google-v2", "rotated-key-v2", stored); string(got) == "" {
+		t.Fatal("rotated envelope is empty")
+	}
+
+	// 3) Envelope legado (v1) continua legível com a chave dedicada
+	// configurada — e o próximo Store migra para v2.
+	stored = makeLegacyGoogleEnvelope(t, serviceRole, plain)
+	loaded, err = client.LoadGoogleConnection(t.Context(), userID, &connection)
+	if err != nil || !loaded || connection.AccessToken != "new-access" {
+		t.Fatalf("legacy envelope with dedicated key: loaded=%t err=%v", loaded, err)
+	}
+	if err := client.StoreGoogleConnection(t.Context(), userID, connection); err != nil {
+		t.Fatal(err)
+	}
+	if got := openWith(t, "inovar-google-v2", dedicated, stored); string(got) != string(plain) {
+		t.Fatalf("lazy migration did not re-encrypt with v2: %s", got)
+	}
+}
+
+func tryOpenGoogleEnvelope(version, secret string, envelope []byte) ([]byte, error) {
+	var parsed struct {
+		IV   string `json:"iv"`
+		Tag  string `json:"tag"`
+		Data string `json:"data"`
+	}
+	if err := json.Unmarshal(envelope, &parsed); err != nil {
+		return nil, err
+	}
+	key := sha256.Sum256([]byte(version + ":" + secret))
+	block, err := aes.NewCipher(key[:])
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	iv, err := base64.StdEncoding.DecodeString(parsed.IV)
+	if err != nil {
+		return nil, err
+	}
+	data, err := base64.StdEncoding.DecodeString(parsed.Data)
+	if err != nil {
+		return nil, err
+	}
+	tag, err := base64.StdEncoding.DecodeString(parsed.Tag)
+	if err != nil {
+		return nil, err
+	}
+	return gcm.Open(nil, iv, append(data, tag...), nil)
+}
+
 func TestUploadPrivateObjectAndCreateSignedURLUseServiceRoleAndPrivateBucket(t *testing.T) {
 	var uploadedPath, uploadAuth, contentType string
 	var expiry int

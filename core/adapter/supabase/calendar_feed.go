@@ -69,27 +69,35 @@ func (c *Client) CalendarFeedICS(ctx context.Context, token string, generatedAt 
 		return "", ErrCalendarFeedNotFound
 	}
 
-	servicesResult, err := c.ServiceRequest(ctx, calendarFeedServicesPath(), RequestOptions{Method: http.MethodGet})
+	// D-10: o feed percorre todas as páginas (limit+offset com ordem
+	// estável) em vez de confiar num único select — o limit=500 arbitrário
+	// anterior truncava a agenda em silêncio acima de 500 serviços, e a
+	// leitura de clientes não tinha limite algum (teto de 1000 do PostgREST).
+	servicesRaw, err := c.ServiceReadAllRows(ctx, calendarFeedServicesPath())
 	if err != nil {
 		return "", err
 	}
 	var services []calendarFeedService
-	if servicesResult.StatusCode >= http.StatusOK && servicesResult.StatusCode < http.StatusMultipleChoices {
-		_ = json.Unmarshal(servicesResult.Body, &services)
+	if encoded, err := json.Marshal(servicesRaw); err == nil {
+		_ = json.Unmarshal(encoded, &services)
 	}
 
-	customersResult, err := c.ServiceRequest(ctx, "/rest/v1/customers?select=id,nome", RequestOptions{Method: http.MethodGet})
+	customersRaw, err := c.ServiceReadAllRows(ctx, "/rest/v1/customers?select=id,nome")
 	if err != nil {
 		return "", err
 	}
 	var customers []calendarFeedCustomer
-	if customersResult.StatusCode >= http.StatusOK && customersResult.StatusCode < http.StatusMultipleChoices {
-		_ = json.Unmarshal(customersResult.Body, &customers)
+	if encoded, err := json.Marshal(customersRaw); err == nil {
+		_ = json.Unmarshal(encoded, &customers)
 	}
 	customersByID := make(map[string]calendarFeedCustomer, len(customers))
 	for _, customer := range customers {
 		customersByID[customer.ID] = customer
 	}
+
+	// W-17: a duração por agendamento (appointments.duracao_minutos,
+	// migration Fase 3) define o fim do evento; sem ela vale o padrão 2h.
+	durationsByService := calendarFeedAppointmentDurations(ctx, c)
 
 	events := make([]domain.CalendarEvent, 0, len(services))
 	for _, service := range services {
@@ -115,12 +123,16 @@ func (c *Client) CalendarFeedICS(ctx context.Context, token string, generatedAt 
 		// needs when, what, and for whom. Value, WhatsApp, and the address
 		// stay in the app, where the technician already sees them.
 		description := fmt.Sprintf("Serviço Inovar Refrigeração (%s).", service.Status)
+		duration := domain.DefaultAppointmentDuration
+		if minutes, ok := durationsByService[service.ID]; ok {
+			duration = time.Duration(minutes) * time.Minute
+		}
 		events = append(events, domain.CalendarEvent{
 			UID:         "inovar-" + service.ID + "@inovarapp",
 			Summary:     summary,
 			Description: description,
 			Start:       start,
-			End:         start.Add(2 * time.Hour),
+			End:         start.Add(duration),
 		})
 	}
 	log.Printf("calendar feed access: token_id=%s user_id=%s events=%d", matched.ID, matched.UserID, len(events))
@@ -156,8 +168,36 @@ func calendarFeedServicesPath() string {
 	query.Set("data_agendamento", "not.is.null")
 	query.Set("select", "id,tipo,descricao,status,data_agendamento,hora_agendamento,cliente_id")
 	query.Set("order", "data_agendamento.asc")
-	query.Set("limit", "500")
+	// Sem limit aqui: ServiceReadAllRows pagina com limit=500 por página
+	// (D-10) — o limit=500 fixo anterior truncava a agenda.
 	return "/rest/v1/services?" + query.Encode()
+}
+
+// calendarFeedAppointmentDurations lê a duração por agendamento (W-17) e
+// devolve minutos por service_id. Falha de leitura ou valor fora de 15–480
+// não quebra o feed: o serviço fica com a duração padrão de 2h.
+func calendarFeedAppointmentDurations(ctx context.Context, c *Client) map[string]int {
+	durations := map[string]int{}
+	rows, err := c.ServiceReadAllRows(ctx, "/rest/v1/appointments?select=service_id,duracao_minutos")
+	if err != nil {
+		return durations
+	}
+	var appointments []struct {
+		ServiceID       string `json:"service_id"`
+		DurationMinutes *int   `json:"duracao_minutos"`
+	}
+	if encoded, err := json.Marshal(rows); err == nil {
+		_ = json.Unmarshal(encoded, &appointments)
+	}
+	for _, appointment := range appointments {
+		if appointment.ServiceID == "" || appointment.DurationMinutes == nil {
+			continue
+		}
+		if *appointment.DurationMinutes >= 15 && *appointment.DurationMinutes <= 480 {
+			durations[appointment.ServiceID] = *appointment.DurationMinutes
+		}
+	}
+	return durations
 }
 
 func calendarFeedStart(dateValue, timeValue string) (time.Time, bool) {

@@ -36,7 +36,7 @@ func (c *Client) StoreGoogleConnection(ctx context.Context, userID string, value
 	if err != nil {
 		return err
 	}
-	key := sha256.Sum256([]byte("inovar-google-v1:" + c.serviceRoleKey))
+	key := c.googleConnectionWriteKey()
 	block, err := aes.NewCipher(key[:])
 	if err != nil {
 		return err
@@ -141,16 +141,10 @@ func (c *Client) LoadGoogleConnection(ctx context.Context, userID string, target
 		}
 		data = append(data, tag...)
 	}
-	key := sha256.Sum256([]byte("inovar-google-v1:" + c.serviceRoleKey))
-	block, err := aes.NewCipher(key[:])
-	if err != nil {
-		return false, err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return false, err
-	}
-	plain, err := gcm.Open(nil, iv, data, nil)
+	// D-22: tenta as chaves em ordem — dedicada atual, dedicada anterior
+	// (rotação), legada (v1 + service-role). O primeiro GCM que abrir
+	// vence; nenhum erro parcial vaza.
+	plain, err := c.openGoogleEnvelope(iv, data)
 	if err != nil {
 		return false, errors.New("invalid Google connection envelope")
 	}
@@ -158,6 +152,48 @@ func (c *Client) LoadGoogleConnection(ctx context.Context, userID string, target
 		return false, err
 	}
 	return true, nil
+}
+
+// googleConnectionWriteKey (D-22) é a chave de ESCRITA: a dedicada com o
+// prefixo v2 quando configurada; sem ela, a derivação legada v1 da chave
+// de serviço (compatibilidade — ver README.md, D-22).
+func (c *Client) googleConnectionWriteKey() [32]byte {
+	if strings.TrimSpace(c.googleEncryptionKey) != "" {
+		return sha256.Sum256([]byte("inovar-google-v2:" + c.googleEncryptionKey))
+	}
+	return sha256.Sum256([]byte("inovar-google-v1:" + c.serviceRoleKey))
+}
+
+// googleConnectionReadKeys (D-22) é a ordem de tentativa de LEITURA:
+// dedicada atual, dedicada anterior (rotação em curso) e legada. A
+// migração é preguiçosa: o próximo Store re-cifra com a chave de escrita.
+func (c *Client) googleConnectionReadKeys() [][32]byte {
+	keys := make([][32]byte, 0, 3)
+	if strings.TrimSpace(c.googleEncryptionKey) != "" {
+		keys = append(keys, sha256.Sum256([]byte("inovar-google-v2:"+c.googleEncryptionKey)))
+	}
+	if strings.TrimSpace(c.googleEncryptionKeyPrevious) != "" {
+		keys = append(keys, sha256.Sum256([]byte("inovar-google-v2:"+c.googleEncryptionKeyPrevious)))
+	}
+	keys = append(keys, sha256.Sum256([]byte("inovar-google-v1:"+c.serviceRoleKey)))
+	return keys
+}
+
+func (c *Client) openGoogleEnvelope(iv, data []byte) ([]byte, error) {
+	for _, key := range c.googleConnectionReadKeys() {
+		block, err := aes.NewCipher(key[:])
+		if err != nil {
+			continue
+		}
+		gcm, err := cipher.NewGCM(block)
+		if err != nil {
+			continue
+		}
+		if plain, err := gcm.Open(nil, iv, data, nil); err == nil {
+			return plain, nil
+		}
+	}
+	return nil, errors.New("invalid Google connection envelope")
 }
 
 func validGoogleConnectionPath(path string) bool {
