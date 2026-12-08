@@ -15,9 +15,17 @@ func TestVercelConfigurationShipsGoWASMAndRoutesGoAPIs(t *testing.T) {
 		t.Fatal(err)
 	}
 	var config struct {
-		BuildCommand    string `json:"buildCommand"`
-		OutputDirectory string `json:"outputDirectory"`
-		Rewrites        []struct {
+		BuildCommand    string   `json:"buildCommand"`
+		OutputDirectory string   `json:"outputDirectory"`
+		Regions         []string `json:"regions"`
+		Headers         []struct {
+			Source  string `json:"source"`
+			Headers []struct {
+				Key   string `json:"key"`
+				Value string `json:"value"`
+			} `json:"headers"`
+		} `json:"headers"`
+		Rewrites []struct {
 			Source      string `json:"source"`
 			Destination string `json:"destination"`
 		} `json:"rewrites"`
@@ -27,6 +35,75 @@ func TestVercelConfigurationShipsGoWASMAndRoutesGoAPIs(t *testing.T) {
 	}
 	if config.BuildCommand != "npm run build" || config.OutputDirectory != "dist-go" {
 		t.Fatalf("Vercel must run the production build into dist-go, got command=%q output=%q", config.BuildCommand, config.OutputDirectory)
+	}
+	// O-05: funções serverless em gru1 (São Paulo, perto do público e do Supabase).
+	if len(config.Regions) != 1 || config.Regions[0] != "gru1" {
+		t.Fatalf("Vercel functions must run in regions=[gru1], got %#v", config.Regions)
+	}
+	// O-14: headers de segurança globais. A CSP permite 'wasm-unsafe-eval'
+	// (o Go/WASM não instancia sem ele) e os domínios do Supabase
+	// (https://*.supabase.co + wss, pois a URL do projeto vem de env e o
+	// host exato não pode ser fixado). style-src precisa de 'unsafe-inline'
+	// porque a UI WASM define estilos inline (.Style() em
+	// appliance_photos_ui, month_picker, team_budget_ui...); sem ele os
+	// thumbnails de foto e os diálogos perdem o estilo.
+	security := map[string]string{}
+	for _, entry := range config.Headers {
+		if entry.Source != "/(.*)" {
+			continue
+		}
+		for _, header := range entry.Headers {
+			security[header.Key] = header.Value
+		}
+	}
+	csp, ok := security["Content-Security-Policy"]
+	if !ok {
+		t.Fatal("vercel.json has no global Content-Security-Policy")
+	}
+	for _, want := range []string{"'wasm-unsafe-eval'", "https://*.supabase.co", "wss://*.supabase.co", "frame-ancestors 'none'", "object-src 'none'"} {
+		if !strings.Contains(csp, want) {
+			t.Errorf("CSP missing %q: %s", want, csp)
+		}
+	}
+	if security["X-Frame-Options"] != "DENY" || security["X-Content-Type-Options"] != "nosniff" || security["Referrer-Policy"] != "strict-origin-when-cross-origin" {
+		t.Errorf("security headers incomplete: %#v", security)
+	}
+	if !strings.HasPrefix(security["Strict-Transport-Security"], "max-age=63072000") {
+		t.Errorf("HSTS missing or too short: %q", security["Strict-Transport-Security"])
+	}
+	// O-15: /downloads sem barra final redireciona com 301 (era 302).
+	// cleanUrls/trailingSlash ficam DESLIGADOS por decisão documentada em
+	// INTEGRACOES.md §5: o único caminho com barra é /downloads/ (redirect
+	// explícito acima); trailingSlash global quebraria os links curtos
+	// /d/:code e as rotas /api/*, e cleanUrls criaria variantes duplicadas
+	// de /termos.html e /privacidade.html sem benefício.
+	{
+		var cfg struct {
+			Redirects []struct {
+				Source      string `json:"source"`
+				Destination string `json:"destination"`
+				Permanent   bool   `json:"permanent"`
+			} `json:"redirects"`
+		}
+		data, err := os.ReadFile("../vercel.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, &cfg); err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, redirect := range cfg.Redirects {
+			if redirect.Source == "/downloads" && redirect.Destination == "/downloads/" {
+				found = true
+				if !redirect.Permanent {
+					t.Error("/downloads redirect must be permanent (301), got 302")
+				}
+			}
+		}
+		if !found {
+			t.Error("vercel.json has no /downloads -> /downloads/ redirect")
+		}
 	}
 	buildScript, err := os.ReadFile("../scripts/vercel-build.mjs")
 	if err != nil {
