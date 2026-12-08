@@ -1,6 +1,6 @@
 # Casca móvel Capacitor
 
-Android e iOS reutilizam `internal/ui/webapp` exportada como WebAssembly e o
+Android e iOS reutilizam `core/ui/webapp` exportada como WebAssembly e o
 mesmo Core Go/API. `capacitor.config.ts` aponta para os arquivos estáticos
 gerados em `mobile/www`; essa pasta não é fonte editável e fica fora do Git.
 
@@ -59,7 +59,7 @@ FCM real não pode ser validado.
 
 ## iOS Capacitor
 
-O alvo iOS hospeda o bundle estático da mesma UI Go/WASM (`internal/ui/webapp`)
+O alvo iOS hospeda o bundle estático da mesma UI Go/WASM (`core/ui/webapp`)
 e usa a mesma API/Core Go remoto; Swift fica restrito ao ciclo de vida exigido
 por UIKit/Capacitor. O esquema de origem é `capacitor://localhost`, o bundle ID
 é `com.inovarapp.mobile` e o deployment target é iOS 15. O comando
