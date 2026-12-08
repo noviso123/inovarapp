@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"inovarapp/core/adapter/supabase"
 	"inovarapp/core/adapter/whatsapp"
@@ -203,25 +204,124 @@ func TestTechnicianAccountRequiresValidatedTeamRoleAndLinksCustomer(t *testing.T
 	if !deletedTrigger || !linked {
 		t.Fatalf("trigger cleanup=%v linked=%v", deletedTrigger, linked)
 	}
-	if createdBody["email"] != "cliente@example.com" || createdBody["password"] != "123456" || createdBody["email_confirm"] != true {
+	if createdBody["email"] != "cliente@example.com" || createdBody["email_confirm"] != true {
 		t.Fatalf("admin create body = %#v", createdBody)
+	}
+	createdPassword, ok := createdBody["password"].(string)
+	if !ok {
+		t.Fatalf("admin create body has no password: %#v", createdBody)
+	}
+	if !validTemporaryPassword(createdPassword) {
+		t.Fatalf("technician-created account must use a generated temporary password, got %q", createdPassword)
 	}
 	metadata := createdBody["user_metadata"].(map[string]any)
 	if metadata["must_change_password"] != true {
 		t.Fatalf("metadata = %#v", metadata)
 	}
+	if expiry := temporaryPasswordExpiry(metadata); time.Until(expiry) < 6*24*time.Hour || time.Until(expiry) > 7*24*time.Hour+time.Minute {
+		t.Fatalf("temporary password must expire in 7 days, got %v", metadata["temporary_password_expires_at"])
+	}
 	var result accountResponse
 	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
-	if result.Password != "123456" || result.UserID != "new-client" || result.Email != "cliente@example.com" || result.WhatsAppEnfileirado == nil || !*result.WhatsAppEnfileirado {
+	if result.Password != createdPassword || result.UserID != "new-client" || result.Email != "cliente@example.com" || result.WhatsAppEnfileirado == nil || !*result.WhatsAppEnfileirado {
 		t.Fatalf("response body = %#v", result)
 	}
-	if queued["recipient_phone"] != "5527999991234" || queued["message_text"] != "Olá João. Login cliente@example.com. Senha 123456" {
+	if queued["recipient_phone"] != "5527999991234" || queued["message_text"] != "Olá João. Login cliente@example.com. Senha "+createdPassword {
 		t.Fatalf("technician-created account WhatsApp payload=%#v", provider.body)
 	}
 	if queued["sensitive"] != true || queued["expires_at"] == nil {
 		t.Fatalf("credentials must expire: %#v", queued)
+	}
+}
+
+// validTemporaryPassword mirrors the generator contract: 10 characters with
+// at least one uppercase, one lowercase, one digit (2-9) and one of !@#.
+func validTemporaryPassword(password string) bool {
+	if len(password) != 10 || password == "123456" {
+		return false
+	}
+	for _, pattern := range []string{`[A-Z]`, `[a-z]`, `[2-9]`, `[!@#]`} {
+		if !regexp.MustCompile(pattern).MatchString(password) {
+			return false
+		}
+	}
+	return true
+}
+
+func temporaryPasswordExpiry(metadata map[string]any) time.Time {
+	value, _ := metadata["temporary_password_expires_at"].(string)
+	expires, _ := time.Parse(time.RFC3339, value)
+	return expires
+}
+
+func TestTemporaryPasswordGenerationIsUniqueAndNeverDefault(t *testing.T) {
+	seen := map[string]bool{}
+	for i := 0; i < 50; i++ {
+		password, err := temporaryPassword()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !validTemporaryPassword(password) {
+			t.Fatalf("generated password %q does not follow the temporary format", password)
+		}
+		if seen[password] {
+			t.Fatalf("generated password repeated: %q", password)
+		}
+		seen[password] = true
+	}
+}
+
+func TestTechnicianCreatedTemporaryPasswordsAreUnique(t *testing.T) {
+	var created []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var queued map[string]any
+		if serveQueueTestRequest(t, w, r, &queued) {
+			return
+		}
+		switch r.URL.Path {
+		case "/auth/v1/user":
+			_, _ = io.WriteString(w, `{"id":"tech-1"}`)
+		case "/rest/v1/profiles":
+			_, _ = io.WriteString(w, `[{"id":"tech-1","tipo":"TECNICO"}]`)
+		case "/auth/v1/admin/users":
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			password, _ := body["password"].(string)
+			created = append(created, password)
+			_, _ = io.WriteString(w, `{"id":"new-client","email":"cliente@example.com"}`)
+		case "/rest/v1/customers":
+			w.WriteHeader(http.StatusNoContent)
+		case technicianConfigStoragePath:
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.String())
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	handler := AccountsHandler{Supabase: accountTestClient(t, server)}
+
+	for _, email := range []string{"cliente-a@example.com", "cliente-b@example.com"} {
+		request := httptest.NewRequest(http.MethodPost, "/api/contas", strings.NewReader(`{"acao":"do_tecnico","email":"`+email+`","nome":"Cliente","telefone":"27999991234"}`))
+		request.Header.Set("Authorization", "Bearer team-token")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusOK {
+			t.Fatalf("response = %d %s", response.Code, response.Body.String())
+		}
+	}
+	if len(created) != 2 {
+		t.Fatalf("created passwords = %#v", created)
+	}
+	if !validTemporaryPassword(created[0]) || !validTemporaryPassword(created[1]) {
+		t.Fatalf("created passwords must be generated temporaries, got %#v", created)
+	}
+	if created[0] == created[1] {
+		t.Fatalf("two clients received the same temporary password: %q", created[0])
 	}
 }
 
@@ -307,6 +407,9 @@ func TestResetCustomerPasswordPreservesMetadataAndForcesChange(t *testing.T) {
 	metadata := updatedBody["user_metadata"].(map[string]any)
 	if metadata["must_change_password"] != true || metadata["custom"] != "preservado" || metadata["nome"] != "Maria Souza" {
 		t.Fatalf("updated metadata = %#v", metadata)
+	}
+	if expiry := temporaryPasswordExpiry(metadata); time.Until(expiry) < 6*24*time.Hour || time.Until(expiry) > 7*24*time.Hour+time.Minute {
+		t.Fatalf("reset temporary password must expire in 7 days, got %v", metadata["temporary_password_expires_at"])
 	}
 	var result accountResponse
 	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {

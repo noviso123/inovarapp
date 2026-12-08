@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
 
 type CreateAdminUserInput struct {
@@ -15,6 +16,11 @@ type CreateAdminUserInput struct {
 	Name               string
 	Phone              string
 	MustChangePassword bool
+	// TemporaryPasswordExpiresAt, when set, records the deadline after which
+	// an auto-generated temporary password must no longer be accepted. It is
+	// stored as temporary_password_expires_at (RFC 3339) in user_metadata and
+	// enforced by the login flow. Leave nil for passwords chosen by the user.
+	TemporaryPasswordExpiresAt *time.Time
 }
 
 // CreateAdminUser creates a confirmed account through Supabase's server-only
@@ -35,6 +41,9 @@ func (c *Client) CreateAdminUser(ctx context.Context, input CreateAdminUserInput
 			"telefone":             strings.TrimSpace(input.Phone),
 			"must_change_password": input.MustChangePassword,
 		},
+	}
+	if input.TemporaryPasswordExpiresAt != nil {
+		body["user_metadata"].(map[string]any)["temporary_password_expires_at"] = input.TemporaryPasswordExpiresAt.UTC().Format(time.RFC3339)
 	}
 	return c.adminAuthUser(ctx, "/auth/v1/admin/users", http.MethodPost, body)
 }

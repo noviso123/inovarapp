@@ -1,11 +1,14 @@
 package webapp
 
 import (
+	"encoding/json"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/maxence-charriere/go-app/v11/pkg/app"
+	"inovarapp/core/adapter/supabase"
 )
 
 func TestSignupFormRequiresWhatsAppAndMatchesLegacyPostalLookupUI(t *testing.T) {
@@ -64,5 +67,35 @@ func TestStripCredentialQueryRemovesLoginDetailsAndPreservesOAuthState(t *testin
 	}
 	if stripCredentialQuery(pageURL) {
 		t.Fatal("second sanitization unexpectedly changed the URL")
+	}
+}
+
+func TestMetadataTemporaryPasswordExpired(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	userWithExpiry := func(value string) *supabase.AuthUser {
+		metadata := map[string]json.RawMessage{}
+		if value != "" {
+			metadata["temporary_password_expires_at"], _ = json.Marshal(value)
+		}
+		return &supabase.AuthUser{UserMetadata: metadata}
+	}
+	cases := []struct {
+		name string
+		user *supabase.AuthUser
+		want bool
+	}{
+		{"nil user", nil, false},
+		{"no metadata", &supabase.AuthUser{}, false},
+		{"no expiry recorded", userWithExpiry(""), false},
+		{"expiry in the future", userWithExpiry(now.Add(24 * time.Hour).Format(time.RFC3339)), false},
+		{"expiry in the past", userWithExpiry(now.Add(-time.Hour).Format(time.RFC3339)), true},
+		{"invalid expiry value", userWithExpiry("not-a-date"), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := metadataTemporaryPasswordExpired(tc.user, now); got != tc.want {
+				t.Errorf("metadataTemporaryPasswordExpired = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

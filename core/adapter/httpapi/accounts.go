@@ -23,6 +23,14 @@ import (
 const (
 	technicianConfigStoragePath = "/storage/v1/object/documentos-inovar/config/tecnico.json"
 	publicAppURL                = "https://inovarapp.vercel.app"
+	// temporaryPasswordTTL is how long an auto-generated temporary password
+	// stays valid. The deadline is stored in the user's metadata as
+	// temporary_password_expires_at and enforced at login: after it passes,
+	// the client must use password recovery instead of the expired password.
+	// It also bounds how long a never-accessed account keeps a working
+	// temporary credential. The WhatsApp message carrying the password has
+	// its own, shorter queue TTL (24h on creation, 1h on reset).
+	temporaryPasswordTTL = 7 * 24 * time.Hour
 )
 
 var accountEmailPattern = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
@@ -171,12 +179,26 @@ func (h AccountsHandler) createCustomerAccount(w http.ResponseWriter, r *http.Re
 		return
 	}
 	email := strings.ToLower(strings.TrimSpace(request.Email))
+	// A password supplied by the team (6+ chars) is kept as-is. When none is
+	// supplied, generate a unique random temporary password instead of
+	// reusing a fixed default: a shared default stays valid forever on any
+	// account that is never accessed.
 	password := request.Password
+	temporary := false
+	var passwordExpiresAt *time.Time
 	if len(password) < 6 {
-		password = "123456"
+		generated, err := temporaryPassword()
+		if err != nil {
+			writeAccountJSON(w, http.StatusInternalServerError, accountResponse{Error: "Não foi possível gerar uma senha temporária"})
+			return
+		}
+		password, temporary = generated, true
+		expiresAt := time.Now().UTC().Add(temporaryPasswordTTL)
+		passwordExpiresAt = &expiresAt
 	}
 	user, err := h.Supabase.CreateAdminUser(r.Context(), supabase.CreateAdminUserInput{
 		Email: email, Password: password, Name: request.Name, Phone: request.Phone, MustChangePassword: true,
+		TemporaryPasswordExpiresAt: passwordExpiresAt,
 	})
 	if err != nil {
 		h.writeCreateUserError(w, err, "Não foi possível criar a conta do cliente", "O e-mail "+email+" já possui conta. O cliente pode entrar normalmente.")
@@ -199,6 +221,9 @@ func (h AccountsHandler) createCustomerAccount(w http.ResponseWriter, r *http.Re
 		whatsappQueued = &queued
 		if queued {
 			whatsappNotice = "Mensagem de acesso enfileirada. Por conter senha temporária, ela expira em 24 horas se não for enviada."
+			if temporary {
+				whatsappNotice += " A senha temporária é válida por 7 dias e deve ser trocada no primeiro acesso."
+			}
 		} else {
 			whatsappNotice = "A conta foi criada, mas a mensagem de acesso não entrou na fila. Compartilhe os dados por um canal seguro e verifique a configuração da fila."
 		}
@@ -243,11 +268,14 @@ func (h AccountsHandler) resetCustomerPassword(w http.ResponseWriter, r *http.Re
 		writeAccountJSON(w, http.StatusInternalServerError, accountResponse{Error: "Não foi possível consultar a conta do cliente"})
 		return
 	}
-	metadata := make(map[string]json.RawMessage, len(authUser.UserMetadata)+1)
+	metadata := make(map[string]json.RawMessage, len(authUser.UserMetadata)+2)
 	for key, value := range authUser.UserMetadata {
 		metadata[key] = value
 	}
 	metadata["must_change_password"] = json.RawMessage("true")
+	// A reset temporary password is only valid for temporaryPasswordTTL; the
+	// deadline is enforced at login alongside the forced-change flag.
+	metadata["temporary_password_expires_at"], _ = json.Marshal(time.Now().UTC().Add(temporaryPasswordTTL).Format(time.RFC3339))
 	_, err = h.Supabase.UpdateAdminUser(r.Context(), customer.ProfileID, map[string]any{
 		"password": password, "user_metadata": metadata,
 	})

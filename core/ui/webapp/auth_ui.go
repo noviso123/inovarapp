@@ -568,6 +568,29 @@ func metadataMustChange(user *supabase.AuthUser) bool {
 	return string(user.UserMetadata["must_change_password"]) == "true"
 }
 
+// metadataTemporaryPasswordExpired reports whether the temporary password
+// recorded in the user's metadata is past its deadline. Accounts created
+// before the deadline was recorded carry no value and are not treated as
+// expired; the forced-change flag still applies to them.
+func metadataTemporaryPasswordExpired(user *supabase.AuthUser, now time.Time) bool {
+	if user == nil || user.UserMetadata == nil {
+		return false
+	}
+	raw, ok := user.UserMetadata["temporary_password_expires_at"]
+	if !ok {
+		return false
+	}
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil || strings.TrimSpace(value) == "" {
+		return false
+	}
+	expiresAt, err := time.Parse(time.RFC3339, strings.TrimSpace(value))
+	if err != nil {
+		return false
+	}
+	return now.After(expiresAt)
+}
+
 func (p *serviceCatalogPage) submitAuth(ctx app.Context, event app.Event) {
 	event.PreventDefault()
 	if p.authBusy {
@@ -608,6 +631,14 @@ func (p *serviceCatalogPage) submitAuth(ctx app.Context, event app.Event) {
 	if err != nil {
 		p.authBusy = false
 		p.authError = authMessage(err, "Não foi possível validar o perfil desta conta.")
+		return
+	}
+	if metadataMustChange(session.User) && metadataTemporaryPasswordExpired(session.User, time.Now()) {
+		// Best effort: revoke the just-created session so the expired
+		// credential cannot be reused from this browser.
+		_ = client.SignOut(ctx, session.AccessToken)
+		p.authBusy = false
+		p.authError = "Sua senha temporária expirou. Use \"Esqueci minha senha\" para criar uma nova senha de acesso."
 		return
 	}
 	if err := saveSupabaseSession(ctx, session); err != nil {

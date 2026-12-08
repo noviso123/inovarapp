@@ -11,7 +11,7 @@ import (
 )
 
 var teamMessagePreviewValues = map[string]string{
-	"cliente": "Maria", "tecnico": "Gabriel", "empresa": "Inovar Refrigeração", "email": "maria@email.com", "senha": "123456",
+	"cliente": "Maria", "tecnico": "Gabriel", "empresa": "Inovar Refrigeração", "email": "maria@email.com", "senha": "Temp#4821",
 	"numero": "2026-0001", "os": "#A1B2C3", "servico": "Limpeza de Ar", "data": "10/09/2026", "hora": "09:00",
 	"valor": "R$ 250,00", "garantia": "90 dias", "equipamento": "LG 12.000 BTUs (Sala)", "data_ultima": "10/03/2026",
 	"validade": "25/09/2026", "itens": "• Higienização de serpentina (1x) = R$ 250,00", "desconto": "🎁 Desconto especial: R$ 15,00\n",

@@ -216,10 +216,10 @@ func (p *serviceCatalogPage) submitTeamCustomer(ctx app.Context, event app.Event
 		accountErr := error(nil)
 		accountWhatsAppNotice := ""
 		if email := strings.TrimSpace(form.Email); email != "" {
+			// An empty password lets the server generate a unique random
+			// temporary password; never fall back to a shared default here.
 			password := strings.TrimSpace(form.Password)
-			if password == "" {
-				password = "123456"
-			}
+			generatedPassword := password == ""
 			var result map[string]any
 			result, accountErr = sendTeamJSONResult(ctx, baseURL+"/api/contas", token, http.MethodPost, map[string]any{
 				"acao": "do_tecnico", "email": email, "senha": password,
@@ -230,6 +230,12 @@ func (p *serviceCatalogPage) submitTeamCustomer(ctx app.Context, event app.Event
 			}
 			if accountErr == nil {
 				accountWhatsAppNotice = portalText(result["whatsapp_aviso"])
+				if generatedPassword {
+					if generated := portalText(result["senha_inicial"]); generated != "" {
+						p.teamCustomerTemporaryAccess = &teamCustomerTemporaryAccess{Email: email, Password: generated}
+						p.teamCustomerAccessCopied, p.teamCustomerAccessNotice = false, ""
+					}
+				}
 			}
 		}
 		if applianceErr != nil {
@@ -435,7 +441,7 @@ func (p *serviceCatalogPage) teamCustomerCreateForm() app.UI {
 			),
 			app.Div().Class("team-customer-form-section team-customer-form-section--optional").Body(app.Span().Class("team-customer-step").Body(app.Text("3")), app.Div().Body(app.H3().Class("team-section__heading-title").Body(app.Text("Acesso do cliente ao app")), app.P().Class("team-customer-form-hint").Body(app.Text("Opcional. Deixe em branco para criar somente o cadastro.")))),
 			textField("E-mail do Cliente", "cliente@email.com", &f.Email, "email"),
-			textField("Senha inicial (opcional)", "Defina uma senha inicial", &f.Password, "password"),
+			textField("Senha inicial (opcional)", "Em branco gera uma senha temporária aleatória", &f.Password, "password"),
 		)
 	}
 	fields = append(fields, app.Div().Class("portal-budget__actions").Body(
