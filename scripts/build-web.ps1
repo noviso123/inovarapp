@@ -17,7 +17,7 @@ try {
   }
   $desktopBuildDir = Join-Path $workspace 'dist\desktop'
   New-Item -ItemType Directory -Force -Path $desktopBuildDir | Out-Null
-  Copy-Item -LiteralPath (Join-Path $workspace 'public\icon-512.png') -Destination (Join-Path $desktopBuildDir 'appicon.png') -Force
+  Copy-Item -LiteralPath (Join-Path $workspace 'core\ui\webapp\static\web\icon-512.png') -Destination (Join-Path $desktopBuildDir 'appicon.png') -Force
   go build -o $output ./cmd/web
   if ($LASTEXITCODE -ne 0) { throw 'Falha ao compilar a interface WebAssembly.' }
   Copy-Item -LiteralPath $output -Destination (Join-Path $packagedAssets 'app.wasm') -Force
