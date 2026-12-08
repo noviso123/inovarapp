@@ -216,4 +216,3 @@ func testClient(t *testing.T, baseURL, anonKey, serviceKey string) *Client {
 	}
 	return client
 }
-

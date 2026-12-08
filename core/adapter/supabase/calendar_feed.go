@@ -183,7 +183,7 @@ func calendarFeedStart(dateValue, timeValue string) (time.Time, bool) {
 			}
 		}
 	}
-	brt := time.FixedZone("BRT", -3*60*60)
+	brt := domain.SaoPauloLocation()
 	return time.Date(date.Year(), date.Month(), date.Day(), hour, minute, 0, 0, brt), true
 }
 

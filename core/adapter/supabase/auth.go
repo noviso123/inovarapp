@@ -484,4 +484,3 @@ func mergeRawJSONFields(current, previous map[string]json.RawMessage) map[string
 	}
 	return merged
 }
-

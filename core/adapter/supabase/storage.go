@@ -18,6 +18,8 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+
+	"inovarapp/core/domain"
 )
 
 // StoreGoogleConnection encrypts a per-user Google token envelope before writing it
@@ -371,7 +373,7 @@ func validPrivateObjectPath(path string) bool {
 		return false
 	}
 	parts := strings.Split(path, "/")
-	return len(parts) >= 2 && (parts[0] == "os-orcamentos" || parts[0] == "fotos-os" || parts[0] == "fotos-aparelho" || validProfilePhotoObjectPath(path) || validPushObjectPath(path) || validNativePushObjectPath(path))
+	return len(parts) >= 2 && (parts[0] == "os-orcamentos" || parts[0] == "fotos-os" || parts[0] == "fotos-aparelho" || validBudgetSignatureObjectPath(path) || validProfilePhotoObjectPath(path) || validPushObjectPath(path) || validNativePushObjectPath(path))
 }
 
 func validPushPrefix(prefix string) bool {
@@ -454,6 +456,33 @@ func validServicePhotoPrefix(prefix string) bool {
 	}
 	_, err := uuid.Parse(parts[1])
 	return err == nil
+}
+
+// validBudgetSignatureObjectPath allows exactly one PNG/JPEG object per budget
+// inside the private signatures folder.
+func validBudgetSignatureObjectPath(objectPath string) bool {
+	parts := strings.Split(strings.TrimSpace(objectPath), "/")
+	if len(parts) != 2 || parts[0] != domain.BudgetSignatureStoragePrefix || parts[1] == "" || strings.ContainsAny(parts[1], "\\:") {
+		return false
+	}
+	name := parts[1]
+	var id string
+	switch {
+	case strings.HasSuffix(name, ".png"):
+		id = strings.TrimSuffix(name, ".png")
+	case strings.HasSuffix(name, ".jpg"):
+		id = strings.TrimSuffix(name, ".jpg")
+	default:
+		return false
+	}
+	_, err := uuid.Parse(id)
+	return err == nil
+}
+
+// IsValidBudgetSignaturePath reports whether an object path is a budget
+// signature stored in the private bucket.
+func IsValidBudgetSignaturePath(objectPath string) bool {
+	return validBudgetSignatureObjectPath(objectPath)
 }
 
 func validAppliancePhotoObjectPath(objectPath string) bool {

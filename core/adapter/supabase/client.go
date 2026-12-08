@@ -292,4 +292,3 @@ func (c *Client) AuthenticateCaller(ctx context.Context, token string) (Caller, 
 		return Caller{}, ErrUnauthorized
 	}
 }
-

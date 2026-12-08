@@ -214,4 +214,22 @@ func TestStorageObjectPathsRejectTraversalAndUnapprovedFolders(t *testing.T) {
 			t.Errorf("unexpectedly allowed profile photo path %q", path)
 		}
 	}
+	signaturePath := "assinaturas-orcamento/22222222-2222-4222-8222-222222222222.png"
+	if !IsValidBudgetSignaturePath(signaturePath) || !validPrivateObjectPath(signaturePath) {
+		t.Fatal("valid budget signature path was rejected")
+	}
+	if !IsValidBudgetSignaturePath("assinaturas-orcamento/22222222-2222-4222-8222-222222222222.jpg") {
+		t.Fatal("valid budget signature jpeg path was rejected")
+	}
+	for _, path := range []string{
+		"assinaturas-orcamento/not-a-uuid.png",
+		"assinaturas-orcamento/22222222-2222-4222-8222-222222222222.gif",
+		"assinaturas-orcamento/22222222-2222-4222-8222-222222222222",
+		"assinaturas-orcamento/22222222-2222-4222-8222-222222222222.png/extra",
+		"assinaturas-orcamento/../private.png",
+	} {
+		if IsValidBudgetSignaturePath(path) || validPrivateObjectPath(path) {
+			t.Errorf("unexpectedly allowed budget signature path %q", path)
+		}
+	}
 }

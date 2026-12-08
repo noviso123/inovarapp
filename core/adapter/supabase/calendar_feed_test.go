@@ -29,6 +29,36 @@ func calendarFeedTestConfig() string {
 	}`
 }
 
+func TestCalendarFeedStartUsesBrasilia(t *testing.T) {
+	cases := []struct {
+		name  string
+		date  string
+		clock string
+		want  string
+	}{
+		{"14:30 BRT is 17:30 UTC", "2026-12-10", "14:30", "2026-12-10T17:30:00Z"},
+		{"09:30 BRT is 12:30 UTC", "2026-10-03", "09:30", "2026-10-03T12:30:00Z"},
+		{"no time defaults to 09:00 BRT", "2026-12-10", "", "2026-12-10T12:00:00Z"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := calendarFeedStart(tc.date, tc.clock)
+			if !ok {
+				t.Fatalf("calendarFeedStart(%q, %q) not ok", tc.date, tc.clock)
+			}
+			if got.UTC().Format(time.RFC3339) != tc.want {
+				t.Fatalf("calendarFeedStart = %s, want %s", got.UTC().Format(time.RFC3339), tc.want)
+			}
+		})
+	}
+	if _, ok := calendarFeedStart("10/12/2026", "14:30"); ok {
+		t.Fatal("calendarFeedStart accepted a malformed date")
+	}
+	if _, ok := calendarFeedStart("", "14:30"); ok {
+		t.Fatal("calendarFeedStart accepted an empty date")
+	}
+}
+
 func TestCalendarFeedICSLoadsOnlyAfterTokenValidation(t *testing.T) {
 	var serviceQuerySeen bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
