@@ -261,16 +261,16 @@ func serviceChecklist(record domain.MaintenanceRecord) ([]string, []string) {
 		return []string{"Fluido adicionado: " + safe(checklist.GasAddedGrams), "Teste de vazamento realizado", "Vácuo prévio realizado", "Carga por balança"}, []string{"Pressão: " + safe(checklist.GasPressurePSI), "Salto térmico: " + safe(checklist.ThermalDeltaT), "Corrente: " + safe(checklist.CurrentAmps), "Sistema testado"}
 	default:
 		return []string{
-			fmt.Sprintf("[%s] Filtros lavados", mark(checklist.FiltersWashed)),
-			fmt.Sprintf("[%s] Serpentina limpa", mark(checklist.CoilSanitized)),
-			fmt.Sprintf("[%s] Turbina limpa", mark(checklist.TurbineCleaned)),
-			fmt.Sprintf("[%s] Condensadora lavada", mark(checklist.CondenserWashed)),
-		}, []string{
-			fmt.Sprintf("[%s] Dreno desobstruído", mark(checklist.DrainUnclogged)),
-			fmt.Sprintf("[%s] Bactericida aplicado", mark(checklist.BactericideApplied)),
-			"Salto térmico: " + safe(checklist.ThermalDeltaT),
-			"Pressão/corrente: " + safe(checklist.GasPressurePSI) + " / " + safe(checklist.CurrentAmps),
-		}
+				fmt.Sprintf("[%s] Filtros lavados", mark(checklist.FiltersWashed)),
+				fmt.Sprintf("[%s] Serpentina limpa", mark(checklist.CoilSanitized)),
+				fmt.Sprintf("[%s] Turbina limpa", mark(checklist.TurbineCleaned)),
+				fmt.Sprintf("[%s] Condensadora lavada", mark(checklist.CondenserWashed)),
+			}, []string{
+				fmt.Sprintf("[%s] Dreno desobstruído", mark(checklist.DrainUnclogged)),
+				fmt.Sprintf("[%s] Bactericida aplicado", mark(checklist.BactericideApplied)),
+				"Salto térmico: " + safe(checklist.ThermalDeltaT),
+				"Pressão/corrente: " + safe(checklist.GasPressurePSI) + " / " + safe(checklist.CurrentAmps),
+			}
 	}
 }
 

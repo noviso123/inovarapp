@@ -33,8 +33,7 @@ func (p *serviceCatalogPage) openTeamSettings(ctx app.Context, event app.Event) 
 	}
 	p.teamSettingsForm = newTeamSettingsForm(p.teamProfile)
 	p.teamSettingsNotice = ""
-	p.teamEmailUsername, p.teamEmailPassword = "", ""
-	p.teamEmailPasswordSaved, p.teamEmailBusy, p.teamEmailNotice = false, false, ""
+	p.teamEmailBusy, p.teamEmailNotice = false, ""
 	p.teamEmailGoogleConnected, p.teamEmailGoogleReady, p.teamEmailGoogleAccount = false, false, ""
 	p.teamMessageKey, p.teamMessageNotice = "", ""
 	p.teamMessageInterval = strconv.Itoa(p.teamProfile.ReminderIntervalDays)
@@ -56,7 +55,6 @@ func (p *serviceCatalogPage) closeTeamSettings(ctx app.Context, event app.Event)
 	if !p.teamSettingsSaving {
 		p.teamSettingsOpen = false
 		p.teamSettingsForm = nil
-		p.teamEmailPassword = ""
 		p.teamWhatsAppGeneration++
 	}
 	ctx.Update()
@@ -79,55 +77,12 @@ func (p *serviceCatalogPage) refreshTeamEmailSettings(ctx app.Context) {
 			ctx.Update()
 			return
 		}
-		p.teamEmailUsername = portalText(config["email_gmail_user"])
-		p.teamEmailPasswordSaved = strings.HasPrefix(portalText(config["email_gmail_pass"]), "***")
 		if googleErr == nil {
 			p.teamEmailGoogleConnected, _ = googleStatus["connected"].(bool)
 			p.teamEmailGoogleReady, _ = googleStatus["configured"].(bool)
 			p.teamEmailGoogleAccount = portalText(googleStatus["email"])
 		} else {
 			p.teamEmailNotice = "Não foi possível verificar a conexão com o Google."
-		}
-		ctx.Update()
-	}()
-}
-
-func (p *serviceCatalogPage) saveTeamEmailSettings(ctx app.Context, event app.Event) {
-	event.PreventDefault()
-	if p.session == nil || p.teamEmailBusy {
-		return
-	}
-	username, password := strings.TrimSpace(p.teamEmailUsername), strings.TrimSpace(p.teamEmailPassword)
-	if username == "" {
-		p.teamEmailNotice = "Informe o usuário Gmail. Deixe a senha vazia para manter a senha de app atual."
-		ctx.Update()
-		return
-	}
-	if password == "" && !p.teamEmailPasswordSaved {
-		p.teamEmailNotice = "Informe a senha de app do Gmail para configurar o canal."
-		ctx.Update()
-		return
-	}
-	token := p.session.AccessToken
-	p.teamEmailBusy, p.teamEmailNotice = true, "Salvando credenciais do Gmail..."
-	ctx.Update()
-	go func() {
-		payload := map[string]string{"email_gmail_user": username}
-		if password != "" {
-			payload["email_gmail_pass"] = password
-		}
-		result, err := sendTeamJSONResult(ctx, apiBaseURL()+"/api/configuracoes", token, http.MethodPost, payload)
-		if p.session == nil || p.session.AccessToken != token {
-			return
-		}
-		p.teamEmailBusy = false
-		if err != nil || result["ok"] != true {
-			p.teamEmailNotice = "Não foi possível salvar o Gmail. Verifique sua conexão e tente novamente."
-		} else {
-			p.teamEmailUsername = username
-			p.teamEmailPassword = ""
-			p.teamEmailPasswordSaved = true
-			p.teamEmailNotice = "Credenciais do Gmail salvas no servidor. A senha não é exibida nesta tela."
 		}
 		ctx.Update()
 	}()
@@ -575,13 +530,9 @@ func (p *serviceCatalogPage) teamEmailSettings() app.UI {
 	if p.teamEmailNotice != "" {
 		googleStatus += " " + p.teamEmailNotice
 	}
-	passwordStatus := "Senha de app ainda não configurada."
-	if p.teamEmailPasswordSaved {
-		passwordStatus = "Senha de app cadastrada e protegida no servidor."
-	}
 	return app.Div().Class("team-settings-email").Body(
 		app.H3().Class("team-section__heading-title").Body(app.Text("E-mail do sistema · Google")),
-		app.P().Class("portal-section__intro").Body(app.Text("Conecte o Gmail uma vez. Orçamentos, ordens de serviço e lembretes automáticos passam a enviar pela conta autorizada, sem senha de app.")),
+		app.P().Class("portal-section__intro").Body(app.Text("Conecte o Gmail uma vez. Orçamentos, ordens de serviço e lembretes automáticos passam a enviar pela conta autorizada, sem senha de app. O envio manual por senha de app (SMTP) foi desativado.")),
 		app.P().Class(statusClass).Role("status").Body(app.Text(googleStatus)),
 		app.Div().Class("portal-budget__actions").Body(
 			app.Button().Class("auth-submit").Type("button").Disabled(p.teamEmailBusy || !p.teamEmailGoogleReady).OnClick(p.connectTeamGoogleEmail).Body(app.Text(func() string {
@@ -594,19 +545,12 @@ func (p *serviceCatalogPage) teamEmailSettings() app.UI {
 				return "Conectar com Google"
 			}())),
 			app.Button().Class("auth-link").Type("button").Disabled(p.teamEmailBusy || !p.teamEmailGoogleConnected).OnClick(p.disconnectTeamGoogleEmail).Body(app.Text("Desconectar")),
-			app.Button().Class("auth-link").Type("button").Disabled(p.teamEmailBusy || !(p.teamEmailGoogleConnected || p.teamEmailPasswordSaved)).OnClick(p.testTeamEmail).Body(app.Text(func() string {
+			app.Button().Class("auth-link").Type("button").Disabled(p.teamEmailBusy || !p.teamEmailGoogleConnected).OnClick(p.testTeamEmail).Body(app.Text(func() string {
 				if p.teamEmailBusy {
 					return "Aguarde..."
 				}
 				return "Enviar e-mail de teste"
 			}())),
-		),
-		app.Details().Class("team-settings-email__manual").Body(
-			app.Summary().Body(app.Text("Configurar SMTP manualmente (senha de app)")),
-			app.P().Class("portal-section__intro").Body(app.Text(passwordStatus)),
-			app.Label().Class("auth-field").Body(app.Text("Usuário Gmail"), app.Input().Type("email").Value(p.teamEmailUsername).Placeholder("voce@gmail.com").OnChange(p.ValueTo(&p.teamEmailUsername))),
-			app.Label().Class("auth-field").Body(app.Text("Senha de app do Gmail"), app.Input().Type("password").Value(p.teamEmailPassword).Placeholder("Deixe vazio para manter a senha salva").AutoComplete(false).OnChange(p.ValueTo(&p.teamEmailPassword))),
-			app.Div().Class("portal-budget__actions").Body(app.Button().Class("auth-link").Type("button").Disabled(p.teamEmailBusy).OnClick(p.saveTeamEmailSettings).Body(app.Text("Salvar credenciais SMTP"))),
 		),
 	)
 }
@@ -806,4 +750,3 @@ func whatsappStateLabel(state string) string {
 		return ""
 	}
 }
-

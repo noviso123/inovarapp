@@ -34,7 +34,8 @@ foreach ($artifact in $files) {
   $artifact.url = '/downloads/' + $artifact.name
 }
 $manifest = [ordered]@{
-  release = '2026.10.07.1'
+  # release acompanha a data da publicação (yyyy.MM.dd.N); antes era um literal defasado (2026.10.07.1).
+  release = (Get-Date -Format 'yyyy.MM.dd') + '.1'
   publishedAt = [DateTimeOffset]::UtcNow.ToOffset([TimeSpan]::FromHours(-3)).ToString('o')
   apiBaseUrl = 'https://inovarapp.vercel.app'
   files = $files

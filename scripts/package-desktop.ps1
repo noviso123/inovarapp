@@ -56,8 +56,15 @@ Copy-Item -LiteralPath $executable -Destination (Join-Path $package 'InovarApp.e
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'install-desktop.ps1') -Destination $package -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'uninstall-desktop.ps1') -Destination $package -Force
 Copy-Item -LiteralPath (Join-Path $desktopProject 'README.md') -Destination (Join-Path $package 'LEIA-ME.md') -Force
-$publicEnvironment = "SUPABASE_URL=$($settings['SUPABASE_URL'])`nSUPABASE_ANON_KEY=$($settings['SUPABASE_ANON_KEY'])`nGOAPP_API_BASE_URL=$apiBase`n"
-[System.IO.File]::WriteAllText((Join-Path $package '.env.local'), $publicEnvironment, [System.Text.UTF8Encoding]::new($false))
+# A configuração pública (SUPABASE_URL, SUPABASE_ANON_KEY e GOAPP_API_BASE_URL)
+# já vai embutida no executável via -ldflags (variáveis bundled* em
+# cmd/web/desktop/main.go) e tem precedência sobre qualquer arquivo .env no
+# carregador de configuração. Por isso nenhum arquivo .env.local é escrito
+# neste pacote: a anon key não é duplicada em arquivo dentro do ZIP.
+$leakedEnvironment = Get-ChildItem -LiteralPath $package -File -Force | Where-Object Name -like '.env*'
+if ($leakedEnvironment) {
+  throw "Arquivos de ambiente não podem ir para o pacote portátil: $($leakedEnvironment.Name -join ', ')"
+}
 $archive = Join-Path $distribution 'InovarApp-Windows-portable.zip'
 Compress-Archive -Path (Join-Path $package '*') -DestinationPath $archive -Force
 Write-Output "Pacote criado: $archive"

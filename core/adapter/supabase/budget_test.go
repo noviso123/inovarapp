@@ -31,6 +31,35 @@ func TestMapSupabaseBudgetToLocalReadsMetadataAndDatabaseColumns(t *testing.T) {
 	}
 }
 
+func TestMapSupabaseBudgetToLocalReadsSignatureStoragePath(t *testing.T) {
+	row := SupabaseBudget{
+		ID: "budget-path", ClientID: "client-1", Date: "2026-10-03", Status: "APROVADO",
+		Description: `{"clientName":"João Silva","assinatura_path":"assinaturas-orcamento/11111111-1111-4111-8111-111111111111.png","assinatura_em":"2026-10-03T10:00:00Z"}`,
+	}
+	got := MapSupabaseBudgetToLocal(row)
+	if got.Signature != nil {
+		t.Fatalf("path-based signature must not populate the legacy blob field: %#v", got.Signature)
+	}
+	if got.SignaturePath == nil || *got.SignaturePath != "assinaturas-orcamento/11111111-1111-4111-8111-111111111111.png" {
+		t.Fatalf("signature path not read: %#v", got.SignaturePath)
+	}
+	if got.SignedAt == nil || *got.SignedAt != "2026-10-03T10:00:00Z" {
+		t.Fatalf("signed at not read: %#v", got.SignedAt)
+	}
+	// A team edit round-trips the path instead of dropping it.
+	write, err := MapLocalBudgetToSupabase(got, "2026-0042", "client-1", "Gabriel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var metadata map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(write.Description), &metadata); err != nil {
+		t.Fatal(err)
+	}
+	if string(metadata["assinatura_path"]) != `"assinaturas-orcamento/11111111-1111-4111-8111-111111111111.png"` {
+		t.Fatalf("signature path lost on write: %s", write.Description)
+	}
+}
+
 func TestMapSupabaseBudgetToLocalUsesLegacyFallbacks(t *testing.T) {
 	row := SupabaseBudget{ID: "budget-2", ClientID: "client-2", Date: "2026-10-03", Description: "Descrição antiga", LaborValue: 100, MaterialsValue: 30, TotalValue: 125, Status: "ENVIADO"}
 	got := MapSupabaseBudgetToLocal(row)
@@ -71,12 +100,12 @@ func TestMapLocalBudgetToSupabasePreservesWriteContract(t *testing.T) {
 	if err := json.Unmarshal([]byte(got.Description), &metadata); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"numero", "clientName", "clientPhone", "clientAddress", "clientDocument", "equipmentName", "applianceDesc", "items", "discount", "totalValue", "executionTime", "warrantyTerms", "notes", "assinatura", "assinatura_em", "pago", "pago_em", "valor_recebido", "applianceId"} {
+	for _, key := range []string{"numero", "clientName", "clientPhone", "clientAddress", "clientDocument", "equipmentName", "applianceDesc", "items", "discount", "totalValue", "executionTime", "warrantyTerms", "notes", "assinatura", "assinatura_path", "assinatura_em", "pago", "pago_em", "valor_recebido", "applianceId"} {
 		if _, ok := metadata[key]; !ok {
 			t.Errorf("metadata missing %q: %s", key, got.Description)
 		}
 	}
-	if string(metadata["assinatura"]) != "null" || string(metadata["assinatura_em"]) != "null" || string(metadata["valor_recebido"]) != "null" || string(metadata["applianceId"]) != "null" {
+	if string(metadata["assinatura"]) != "null" || string(metadata["assinatura_path"]) != "null" || string(metadata["assinatura_em"]) != "null" || string(metadata["valor_recebido"]) != "null" || string(metadata["applianceId"]) != "null" {
 		t.Errorf("nullable metadata did not retain nulls: %s", got.Description)
 	}
 	if _, ok := metadata["service_id"]; ok {
@@ -84,6 +113,29 @@ func TestMapLocalBudgetToSupabasePreservesWriteContract(t *testing.T) {
 	}
 	if !strings.Contains(got.Description, "João Silva") || !strings.Contains(got.Description, "Peça") {
 		t.Errorf("JSON metadata lost UTF-8: %s", got.Description)
+	}
+}
+
+func TestBudgetMoneyMappingRoundsToCents(t *testing.T) {
+	budget := domain.BudgetEstimate{
+		ClientName: "João Silva", Date: "2026-10-03", ValidUntil: "2026-10-18",
+		Items: []domain.BudgetItem{
+			{ID: "i1", Description: "Serviço", Quantity: 1, UnitPrice: 0.1, TotalPrice: 0.1, Category: domain.BudgetItemService},
+			{ID: "i2", Description: "Peça", Quantity: 1, UnitPrice: 0.2, TotalPrice: 0.2, Category: domain.BudgetItemPart},
+		},
+		TotalValue: 0.3, Discount: 0.1, FinalValue: 0.2, PaymentConditions: "PIX",
+	}
+	write, err := MapLocalBudgetToSupabase(budget, "2026-0043", "client-1", "Gabriel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if write.LaborValue != 0.1 || write.MaterialsValue != 0.2 {
+		t.Fatalf("database split changed: labor=%v materials=%v", write.LaborValue, write.MaterialsValue)
+	}
+	row := SupabaseBudget{ID: "budget-3", ClientID: "client-1", Date: "2026-10-03", LaborValue: 0.1, MaterialsValue: 0.2, TotalValue: 0.2, Status: "ENVIADO"}
+	got := MapSupabaseBudgetToLocal(row)
+	if got.TotalValue != 0.3 {
+		t.Fatalf("read-back total = %v, want 0.3", got.TotalValue)
 	}
 }
 

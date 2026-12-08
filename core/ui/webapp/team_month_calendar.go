@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/maxence-charriere/go-app/v11/pkg/app"
+	"inovarapp/core/domain"
 )
 
 type teamCalendarDay struct {
@@ -88,10 +89,7 @@ func withAppointmentSchedule(service, appointment map[string]any) map[string]any
 func (p *serviceCatalogPage) shiftTeamAgendaMonth(delta int) app.EventHandler {
 	return func(ctx app.Context, event app.Event) {
 		event.PreventDefault()
-		location, err := time.LoadLocation("America/Sao_Paulo")
-		if err != nil {
-			location = time.Local
-		}
+		location := domain.SaoPauloLocation()
 		month, _ := monthCalendarDays(p.teamAgendaMonth, nil, location)
 		p.teamAgendaMonth = month.AddDate(0, delta, 0).Format("2006-01")
 		ctx.Update()
@@ -101,10 +99,7 @@ func (p *serviceCatalogPage) shiftTeamAgendaMonth(delta int) app.EventHandler {
 func (p *serviceCatalogPage) shiftTeamAgendaWeek(delta int) app.EventHandler {
 	return func(ctx app.Context, event app.Event) {
 		event.PreventDefault()
-		location, err := time.LoadLocation("America/Sao_Paulo")
-		if err != nil {
-			location = time.Local
-		}
+		location := domain.SaoPauloLocation()
 		anchor, err := time.ParseInLocation("2006-01-02", p.teamAgendaWeek, location)
 		if err != nil {
 			anchor = time.Now().In(location)
@@ -128,10 +123,7 @@ func (p *serviceCatalogPage) setTeamAgendaStatus(ctx app.Context, event app.Even
 }
 
 func (p *serviceCatalogPage) teamMonthlyCalendar(calendarItems []teamAgendaItem) app.UI {
-	location, err := time.LoadLocation("America/Sao_Paulo")
-	if err != nil {
-		location = time.Local
-	}
+	location := domain.SaoPauloLocation()
 	now := time.Now().In(location)
 	monthValue := strings.TrimSpace(p.teamAgendaMonth)
 	if monthValue == "" {
@@ -168,7 +160,7 @@ func (p *serviceCatalogPage) teamMonthlyCalendar(calendarItems []teamAgendaItem)
 				label = item.Service
 			}
 			_, tone := portalServiceStatus(item.Status)
-			items = append(items, app.Button().Class("team-calendar__event team-calendar__event--"+tone).Type("button").OnClick(p.openTeamServiceEdit(item.Source)).Body(app.Text(label)))
+			items = append(items, app.Button().Class("team-calendar__event team-calendar__event--"+tone).Type("button").Attr("title", label).Attr("aria-label", label).OnClick(p.openTeamServiceEdit(item.Source)).Body(app.Text(label)))
 		}
 		cells = append(cells, app.Div().Class(classes).Body(items...))
 	}
@@ -247,10 +239,7 @@ func (p *serviceCatalogPage) teamCalendarControls(date time.Time) app.UI {
 }
 
 func (p *serviceCatalogPage) teamWeeklyCalendar(items []teamAgendaItem) app.UI {
-	location, err := time.LoadLocation("America/Sao_Paulo")
-	if err != nil {
-		location = time.Local
-	}
+	location := domain.SaoPauloLocation()
 	now := time.Now().In(location)
 	if _, err := time.ParseInLocation("2006-01-02", p.teamAgendaWeek, location); err != nil {
 		p.teamAgendaWeek = now.Format("2006-01-02")
@@ -270,7 +259,7 @@ func (p *serviceCatalogPage) teamWeeklyCalendar(items []teamAgendaItem) app.UI {
 				label = strings.TrimSpace(item.Time + " " + item.Service)
 			}
 			_, tone := portalServiceStatus(item.Status)
-			events = append(events, app.Button().Class("team-calendar__event team-calendar__event--"+tone).Type("button").OnClick(p.openTeamServiceEdit(item.Source)).Body(app.Text(label)))
+			events = append(events, app.Button().Class("team-calendar__event team-calendar__event--"+tone).Type("button").Attr("title", label).Attr("aria-label", label).OnClick(p.openTeamServiceEdit(item.Source)).Body(app.Text(label)))
 		}
 		if len(day.Items) == 0 {
 			events = append(events, app.Span().Class("team-calendar__more").Body(app.Text("Sem atendimentos")))

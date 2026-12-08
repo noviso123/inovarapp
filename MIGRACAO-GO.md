@@ -1,5 +1,26 @@
 # Migração integral para Go — análise e plano de execução
 
+> **Nota (P1-6, 2026-12-08):** o frontend React/Vite legado (`src/`, `api/*.js`,
+> `index.html` da raiz, `vite.config.ts`, `tailwind.config.js`,
+> `postcss.config.js`, `tsconfig.json`) foi **removido do repositório** — a
+> versão hospedada já era o app Go/WASM há meses, e o React não era mais
+> servido nem pelo build da Vercel (`scripts/vercel-build.mjs` + `api/go.go`).
+> As afirmações históricas abaixo que dizem que "a interface React continua
+> sendo a versão hospedada" ou que "a tela React continua disponível" estão
+> **desatualizadas e NÃO foram reescritas**: este documento é registro
+> histórico da migração. O único arquivo TypeScript que sobreviveu é a ponte
+> nativa do Capacitor, relocada para `scripts/native-contacts-bridge.ts`
+> **Renomeação posterior:** os caminhos `internal/...` citados no corpo
+> (ex.: `internal/domain`, `internal/adapter/...`, `internal/ui/webapp`)
+> correspondem hoje a `core/...` (`core/domain`, `core/adapter/...`,
+> `core/ui/webapp`). Os percentuais de migração são de out/2026.
+> (usada pelos builds móveis). Para recuperar o código removido:
+> `git show d385070:src/App.tsx` (ou qualquer outro caminho sob `src/` ou
+> `api/*.js` com o commit-pai `d385070`), ou `git log --all -- src/` para
+> localizar o commit. `ALERTA_MESES`: default único **3** (Go em produção);
+> o default 6 do `api/cron/alertas.js` foi removido junto com o arquivo —
+> ver CRON.md.
+
 ## Estado atual da integração WhatsApp (2026-10-05)
 
 O caminho publicado do app (`api/go.go`) usa o adaptador Go próprio e não roteia Evolution API nem Meta Cloud API. O conector oferece status, QR, pareamento por código de telefone, desconexão e envio de texto/PDF; os segredos do serviço são variáveis de servidor `WHATSAPP_OWN_URL`, `WHATSAPP_OWN_TOKEN` e `WHATSAPP_OWN_SESSION` (padrão `inovar`). O serviço independente está em `whatsapp-go-api/` e usa SQLite local para estado de dispositivo. As variáveis/endereço de produção não estão presentes neste workspace e não foi possível confirmar uma conta pareada.
@@ -185,6 +206,8 @@ Isso valida o bootstrap e uma tela inicial, não a paridade da aplicação.
 
 - **Dependência da interface:** go-app v11.0.5 declara Go 1.26 no próprio módulo; o ambiente atual usa Go 1.27.
 O projeto agora declara Go 1.26.0 como versão mínima.
+
+- **Nota (2026-12-08, P2-3):** a versão de build é Go 1.26.0, fixada em `go.mod` (fonte única) e usada pelo script `scripts/vercel-build.mjs`; o "Go 1.27" acima era o ambiente local de desenvolvimento na época do registro, não a versão do build. O toolchain é baixado de go.dev (SHA256 verificado contra a lista oficial, com checksum fixado no script como fallback) e reutilizado do cache de build da Vercel (`.vercel/cache`) entre deploys, com retry; se o download falhar, o build falha com erro claro. Detalhes em `scripts/vercel-go-toolchain.mjs`.
 
 - **Catálogo sem duplicidade:** a regra geral normaliza nomes legados e o catálogo mantém um único serviço “Avaliação Técnica”.
 A lista de serviços e o perfil usam o nome canônico.

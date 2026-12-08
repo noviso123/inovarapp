@@ -53,9 +53,44 @@ func main() {
 	if err := copyPublicAssets(root, output); err != nil {
 		log.Fatalf("copy public assets: %v", err)
 	}
+	// O go-app não emite as metas Apple (apple-mobile-web-app-capable,
+	// status-bar, título e startup image); injetá-las no HTML gerado,
+	// no mesmo padrão de pós-processamento do inject-mobile-contacts-bridge.
+	if err := injectAppleMetaTags(output); err != nil {
+		log.Fatalf("inject Apple PWA meta tags: %v", err)
+	}
 	if err := validateExportedBundle(output); err != nil {
 		log.Fatalf("validate Go frontend bundle: %v", err)
 	}
+}
+
+// appleMetaTags são as metas iOS que o go-app não gera: capacidade de app
+// em tela cheia, estilo da barra de status, título e imagem de splash.
+const appleMetaTags = `<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="InovarApp">
+<link rel="apple-touch-startup-image" href="/web/apple-touch-startup-image.png">`
+
+// injectAppleMetaTags insere as metas Apple antes de </head> no index.html
+// exportado. Idempotente: se já estiverem presentes, não duplica.
+func injectAppleMetaTags(output string) error {
+	path := filepath.Join(output, "index.html")
+	index, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if bytes.Contains(index, []byte("apple-mobile-web-app-capable")) {
+		return nil
+	}
+	headEnd := bytes.Index(index, []byte("</head>"))
+	if headEnd < 0 {
+		return fmt.Errorf("exported index.html has no </head> for Apple meta tags")
+	}
+	injected := make([]byte, 0, len(index)+len(appleMetaTags)+1)
+	injected = append(injected, index[:headEnd]...)
+	injected = append(injected, []byte(appleMetaTags+"\n")...)
+	injected = append(injected, index[headEnd:]...)
+	return os.WriteFile(path, injected, 0o644)
 }
 
 func copyPackagedWebAssets(root, wasmPath string) error {
@@ -129,7 +164,7 @@ func validateExportedBundle(output string) error {
 	}
 	for _, name := range []string{
 		"index.html", "app.css", "app.js", "wasm_exec.js", "manifest.webmanifest", "app-worker.js",
-		"web/app.wasm", "web/inovar.css", "web/clean-auth-query.js", "web/icon-192.png", "web/icon-512.png", "favicon.ico",
+		"web/app.wasm", "web/inovar.css", "web/clean-auth-query.js", "web/icon-192.png", "web/icon-512.png", "web/apple-touch-startup-image.png", "favicon.ico",
 		"inovar-brand/INOVAR_SIGNATURE_GABRIEL.png", "inovar-brand/INOVAR_SIGNATURE_GABRIEL_PDF.png",
 		"downloads/index.html",
 	} {
@@ -150,6 +185,11 @@ func validateExportedBundle(output string) error {
 			return fmt.Errorf("Go shell does not reference %s", reference)
 		}
 	}
+	for _, reference := range []string{"apple-mobile-web-app-capable", "apple-mobile-web-app-status-bar-style", "apple-mobile-web-app-title", "/web/apple-touch-startup-image.png"} {
+		if !bytes.Contains(index, []byte(reference)) {
+			return fmt.Errorf("Go shell is missing Apple PWA meta %s", reference)
+		}
+	}
 	runtime, err := os.ReadFile(filepath.Join(output, "app.js"))
 	if err != nil {
 		return err
@@ -166,4 +206,3 @@ func validateExportedBundle(output string) error {
 	}
 	return nil
 }
-

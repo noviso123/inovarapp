@@ -47,6 +47,7 @@ type Handler struct {
 	WhatsApp         WhatsAppSender
 	Push             PushSender
 	QueueSender      whatsapp.Sender
+	QueueDrainBatch  int
 	Now              func() time.Time
 }
 
@@ -126,8 +127,12 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// One send per invocation stays inside the Vercel function deadline even
-		// when the provider or private PDF storage is slow. Supabase wakes the
-		// worker every minute, so a backlog drains continuously.
+		// when the provider or private PDF storage is slow. The queue is
+		// drained every minute by the pg_cron job 'inovar-whatsapp-fila' (see
+		// CRON.md and supabase/migrations/20261007130000_*), so a backlog
+		// drains continuously while that job exists in production. The daily
+		// run below also drains a bounded batch as a fallback, so reminders
+		// do not depend on pg_cron alone.
 		result, err := whatsappqueue.ProcessDue(r.Context(), h.Supabase, h.QueueSender, h.whatsAppConfig(config), now, 1)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Falha ao processar fila WhatsApp", "detalhe": short(err)})
@@ -196,7 +201,7 @@ func (h Handler) runDaily(ctx context.Context, now time.Time) (map[string]any, e
 		months = 3
 	}
 	maxLate := h.MaxLateDays
-	localNow := now.In(saoPauloLocation())
+	localNow := domain.NowInBrasilia(now)
 	alerts := domain.BuildPreventiveAlertsWithDefault(domainCustomers, domainAppliances, domainHistory, domainCompleted, months, maxLate, localNow)
 	interval := configInt(config, "lembrete_intervalo_dias")
 	if interval == 0 {
@@ -229,7 +234,7 @@ func (h Handler) runDaily(ctx context.Context, now time.Time) (map[string]any, e
 		readSetting(config, "businessName", &business)
 		text := h.reminderText(config, "lembrete_ciclo_vencido", map[string]string{"cliente": name, "empresa": business, "equipamento": equipment, "data_ultima": formatDate(alert.LastServiceDate), "situacao": situation, "meses": fmt.Sprint(alert.ReturnMonths)})
 		channels := map[string]any{}
-		if !withinReminderWindow(localNow) {
+		if !domain.WithinReminderWindow(localNow) {
 			results = append(results, map[string]any{"cliente": alert.Customer.Name, "aparelho": equipment, "retorno": alert.ExpectedDate, "pulado": true, "motivo": "fora do horário de envio (09h–20h, horário de Brasília)"})
 			continue
 		}
@@ -330,7 +335,7 @@ func (h Handler) runDaily(ctx context.Context, now time.Time) (map[string]any, e
 			return ""
 		}(), "servico": reminder.ServiceName, "equipamento": reminder.ApplianceDescription})
 		channels := map[string]any{}
-		if !withinReminderWindow(localNow) {
+		if !domain.WithinReminderWindow(localNow) {
 			agendaResults = append(agendaResults, map[string]any{"cliente": customer.Name, "data": service.ScheduledDate, "hora": hour, "pulado": true, "motivo": "fora do horário de envio (09h–20h, horário de Brasília)"})
 			continue
 		}
@@ -408,7 +413,31 @@ func (h Handler) runDaily(ctx context.Context, now time.Time) (map[string]any, e
 			return nil, err
 		}
 	}
-	return map[string]any{"ok": true, "executadoEm": now.Format(time.RFC3339Nano), "ciclosVencidos": len(alerts), "lembretesAgenda": len(agendaResults), "lembretesUmaHora": 0, "whatsappConfigurado": whatsConfigured(waConfig), "emailConfigurado": emailConfigured(mailConfig), "disparosAgenda": agendaResults}, nil
+	// P1-5: drena um lote limitado da fila no fim da execução diária. Sem o
+	// pg_cron por minuto, nada mais drenaria a fila no plano Hobby da Vercel;
+	// com a drenagem aqui, os lembretes que esta execução enfileirou saem no
+	// mesmo dia, em vez de esperar um agendador que pode não existir.
+	return map[string]any{"ok": true, "executadoEm": now.Format(time.RFC3339Nano), "ciclosVencidos": len(alerts), "lembretesAgenda": len(agendaResults), "lembretesUmaHora": 0, "whatsappConfigurado": whatsConfigured(waConfig), "emailConfigurado": emailConfigured(mailConfig), "disparosAgenda": agendaResults, "filaWhatsApp": h.drainWhatsAppQueue(ctx, config, now)}, nil
+}
+
+// drainWhatsAppQueue processes a bounded batch of due WhatsApp messages. A
+// drain failure never fails the caller: the reminders are already queued
+// durably and a later invocation (pg_cron every minute, or the next daily
+// run) can still send them. The failure is reported in the returned map so
+// the cron response shows it instead of hiding it behind a 500.
+func (h Handler) drainWhatsAppQueue(ctx context.Context, config map[string]json.RawMessage, now time.Time) map[string]any {
+	batch := h.QueueDrainBatch
+	if batch < 1 {
+		batch = 10
+	}
+	if batch > 100 {
+		batch = 100
+	}
+	result, err := whatsappqueue.ProcessDue(ctx, h.Supabase, h.QueueSender, h.whatsAppConfig(config), now, batch)
+	if err != nil {
+		return map[string]any{"erro": short(err)}
+	}
+	return map[string]any{"reivindicados": result.Claimed, "enviados": result.Sent, "reagendados": result.Retried, "expirados": result.Expired, "aguardandoConexao": result.WaitingForConnection}
 }
 
 func (h Handler) runOneHour(ctx context.Context, now time.Time) (map[string]any, error) {
@@ -416,11 +445,8 @@ func (h Handler) runOneHour(ctx context.Context, now time.Time) (map[string]any,
 	if err != nil {
 		return nil, err
 	}
-	location, err := time.LoadLocation("America/Sao_Paulo")
-	if err != nil {
-		location = time.FixedZone("BRT", -3*60*60)
-	}
-	localNow := now.In(location)
+	location := domain.SaoPauloLocation()
+	localNow := domain.NowInBrasilia(now)
 	today := localNow.Format("2006-01-02")
 	services, err := h.loadServices(ctx, serviceQuery(map[string]string{"status": "eq.AGENDADO", "data_agendamento": "eq." + today, "select": "id,cliente_id,tipo,descricao,hora_agendamento,data_agendamento"}))
 	if err != nil {
@@ -467,8 +493,8 @@ func (h Handler) runOneHour(ctx context.Context, now time.Time) (map[string]any,
 			continue
 		}
 		scheduled := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), hour, minute, 0, 0, location)
-		minutes := int(math.Floor(scheduled.Sub(localNow).Minutes() + 0.5))
-		if minutes < 45 || minutes > 75 {
+		minutes := domain.MinutesUntilAppointment(scheduled, localNow)
+		if !domain.WithinOneHourReminderWindow(minutes) {
 			continue
 		}
 		customer, ok := customerByID[service.CustomerID]
@@ -711,14 +737,21 @@ func (h Handler) reminderText(config map[string]json.RawMessage, key string, var
 func (h Handler) mailConfig(config map[string]json.RawMessage) mailadapter.Config {
 	out := h.EmailDefaults
 	readSetting(config, "email_google_refresh_token", &out.GoogleRefreshToken)
-	readSetting(config, "email_google_account", &out.Username)
-	readSetting(config, "email_gmail_user", &out.Username)
-	readSetting(config, "email_gmail_pass", &out.Password)
 	readSetting(config, "email_api_key", &out.APIKey)
 	readSetting(config, "email_from", &out.From)
 	if strings.TrimSpace(out.GoogleRefreshToken) != "" {
+		// P1-4: OAuth conectado — a senha de app legada não é lida nem
+		// usada; o envio usa a Gmail API. A senha é zerada aqui para que
+		// nem um valor vindo de variável de ambiente (EmailDefaults)
+		// alcance o remetente SMTP.
 		readSetting(config, "email_google_account", &out.Username)
+		out.Password = ""
+		return out
 	}
+	// Legado (pré-migração): SMTP com senha de app, até o usuário conectar
+	// o Google. Nenhuma senha nova é aceita pela UI/API.
+	readSetting(config, "email_gmail_user", &out.Username)
+	readSetting(config, "email_gmail_pass", &out.Password)
 	return out
 }
 func (h Handler) whatsAppConfig(config map[string]json.RawMessage) whatsapp.Config {
@@ -828,11 +861,6 @@ func pushDelivered(result map[string]any) bool {
 	}
 	return false
 }
-func withinReminderWindow(now time.Time) bool {
-	hour := now.In(saoPauloLocation()).Hour()
-	return hour >= 9 && hour < 20
-}
-
 func maintenanceReminderBucket(expectedDate string, intervalDays int, today time.Time) int {
 	due, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(expectedDate), today.Location())
 	if err != nil || intervalDays < 1 {
@@ -848,7 +876,7 @@ func maintenanceReminderBucket(expectedDate string, intervalDays int, today time
 }
 
 func maintenanceReminderExpiry(expectedDate string, bucket, intervalDays int) time.Time {
-	location := saoPauloLocation()
+	location := domain.SaoPauloLocation()
 	due, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(expectedDate), location)
 	if err != nil || intervalDays < 1 || bucket < 0 {
 		return time.Now().UTC().Add(7 * 24 * time.Hour)
@@ -857,7 +885,7 @@ func maintenanceReminderExpiry(expectedDate string, bucket, intervalDays int) ti
 }
 
 func appointmentExpiry(date, clock string, grace time.Duration) time.Time {
-	location := saoPauloLocation()
+	location := domain.SaoPauloLocation()
 	parsedDate, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(date), location)
 	if err != nil {
 		return time.Now().UTC().Add(24 * time.Hour)
@@ -936,4 +964,3 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 func serviceDateQuery(date string) string {
 	return "/rest/v1/services?" + url.Values{"status": {"eq.AGENDADO"}, "data_agendamento": {"eq." + date}}.Encode()
 }
-

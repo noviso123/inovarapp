@@ -5,28 +5,61 @@
  * assinatura, frontend em produção (assets/segredos) e limpeza dos dados de teste.
  *
  * Uso: node bateria-testes.cjs
- * Token da Vercel: variável de ambiente VERCEL_TOKEN (ou extraído do
- * deploy-vercel.cjs local, que não vai para o repositório).
+ *
+ * Credenciais — SOMENTE por variável de ambiente (P2-9): nenhum valor
+ * embutido neste arquivo e nenhum fallback para arquivo local.
+ *   VERCEL_TOKEN       — token da Vercel (Account Settings → Tokens, ou
+ *                         token de projeto). Usado para ler as variáveis de
+ *                         ambiente do projeto na Vercel, de onde a bateria
+ *                         obtém a service-role key EM TEMPO DE EXECUÇÃO
+ *                         (nunca gravada em arquivo).
+ *   SUPABASE_ANON_KEY  — anon key PÚBLICA do Supabase (Dashboard →
+ *                         Settings → API → anon public). Também aceita
+ *                         SUPABASE_PUBLISHABLE_KEY ou VITE_SUPABASE_ANON_KEY
+ *                         (mesma ordem de precedência do app Go).
+ *
+ * Sem as variáveis, a bateria NÃO executa nenhum teste: imprime
+ * "BATERIA PULADA" e sai com código 0 (skip — não é aprovação).
+ * ATENÇÃO: com as variáveis, a bateria roda CONTRA PRODUÇÃO
+ * (inovarapp.vercel.app + Supabase): cria usuário, orçamentos e serviços
+ * de teste e os apaga ao final (seção 10).
  */
 const https = require('https');
-const fs = require('fs');
-const path = require('path');
 
-function tokenVercel() {
-  if (process.env.VERCEL_TOKEN) return process.env.VERCEL_TOKEN;
-  try {
-    const local = fs.readFileSync(path.join(__dirname, 'deploy-vercel.cjs'), 'utf8');
-    const m = local.match(/vcp_[A-Za-z0-9]+/);
-    if (m) return m[0];
-  } catch { /* arquivo local ausente */ }
-  throw new Error('Defina VERCEL_TOKEN no ambiente ou mantenha deploy-vercel.cjs local');
+// Credenciais SOMENTE de variáveis de ambiente: nenhum valor embutido
+// neste arquivo e nenhum fallback para arquivo local (deploy-vercel.cjs).
+function envFirst(...names) {
+  for (const name of names) {
+    const value = String(process.env[name] || '').trim();
+    if (value) return value;
+  }
+  return '';
 }
 
-const VERCEL_TOKEN = tokenVercel();
+const VERCEL_TOKEN = envFirst('VERCEL_TOKEN');
+const ANON = envFirst('SUPABASE_ANON_KEY', 'SUPABASE_PUBLISHABLE_KEY', 'VITE_SUPABASE_ANON_KEY');
+
+// Sem credenciais a bateria não pode rodar (ela testa produção e precisa
+// da service-role key, obtida via API da Vercel): pula com mensagem clara
+// em vez de quebrar no meio ou aprovar sem testar nada.
+const missingCreds = [];
+if (!VERCEL_TOKEN) missingCreds.push('VERCEL_TOKEN');
+if (!ANON) missingCreds.push('SUPABASE_ANON_KEY');
+if (missingCreds.length > 0) {
+  console.log('\n═══════════════════════════════════════════');
+  console.log('   BATERIA PULADA (SKIPPED) — sem credenciais');
+  console.log('═══════════════════════════════════════════');
+  console.log('NENHUM TESTE FOI EXECUTADO.');
+  console.log('Variáveis de ambiente ausentes: ' + missingCreds.join(', '));
+  console.log('  VERCEL_TOKEN       — token da Vercel (Account Settings → Tokens)');
+  console.log('  SUPABASE_ANON_KEY  — anon key pública do Supabase (Dashboard → Settings → API)');
+  console.log('Defina as variáveis e rode novamente: node bateria-testes.cjs');
+  process.exit(0);
+}
+
 const VERCEL_PROJECT = 'prj_oppzCa6vE8DBAGcz5vSXmBWTWm5H';
 const VERCEL_TEAM = 'team_CQffFMUCkUqnTaIkYn0diPkq';
 const SB_URL = 'https://ycpswioserctavijhnre.supabase.co';
-const ANON = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InljcHN3aW9zZXJjdGF2aWpobnJlIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgxMTExOTIsImV4cCI6MjEwMzY4NzE5Mn0.mcxQsa2COarpWCV0v_qdEDuyZiTU4qA1p5PV05X40H0';
 const PROD = 'inovarapp.vercel.app';
 
 let passed = 0, failed = 0;
@@ -316,54 +349,66 @@ async function main() {
   }
 
   // ─────────────────────────────────────────────
-  section('8. FEED DE CALENDÁRIO (ICS) com token real');
+  // P1-2/P1-6: o token único global (calendario_token em
+  // documentos-inovar/config/tecnico.json) NÃO existe mais. Cada membro da
+  // equipe tem o seu token por assinatura em /api/calendario-ics/token
+  // (gerar/rotacionar/revogar); o feed só aceita esses tokens.
+  section('8. FEED DE CALENDÁRIO (ICS) com token por assinatura (P1-2)');
   {
-    const cfg = await sb('/storage/v1/object/documentos-inovar/config/tecnico.json', { apikey: SRK, token: SRK });
-    const token = cfg.body && cfg.body.calendario_token;
-    if (token) {
+    // O usuário de teste nasceu CLIENTE; promover a TECNICO aqui (depois
+    // das seções 4–7, que dependem do papel CLIENTE) para poder gerenciar
+    // tokens. A seção 10 apaga o usuário de qualquer forma.
+    const promo = await sb(`/rest/v1/profiles?id=eq.${USER_ID}`, { method: 'PATCH', apikey: SRK, token: SRK, body: { tipo: 'TECNICO' } });
+    ok('perfil de teste promovido a TECNICO p/ gerenciar tokens', promo.status === 200 || promo.status === 204, `status=${promo.status}`);
+    const gen = await req(PROD, '/api/calendario-ics/token', { method: 'POST', headers: authHdr, body: { acao: 'gerar', rotulo: 'bateria-testes' } });
+    ok('POST /api/calendario-ics/token gerar → 200', gen.status === 200 && gen.body.ok === true, `status=${gen.status}`);
+    const createdToken = Array.isArray(gen.body.tokens) ? gen.body.tokens.find((t) => t.token) : null;
+    ok('token por assinatura devolvido na criação', !!createdToken && !!createdToken.token);
+    if (createdToken && createdToken.token) {
+      const token = createdToken.token;
       const ics = await req(PROD, '/api/calendario-ics?token=' + token);
       ok('ICS com token válido → 200', ics.status === 200);
       ok('Content-Type text/calendar', String(ics.headers['content-type'] || '').includes('text/calendar'));
       ok('ICS contém VCALENDAR', String(ics.body).includes('BEGIN:VCALENDAR'));
       ok('ICS sem serviços cancelados/concluídos', !/"CANCELADO"/.test(String(ics.body)));
+      const bad = await req(PROD, '/api/calendario-ics?token=token-invalido-bateria');
+      ok('ICS com token inválido → 404', bad.status === 404, `status=${bad.status}`);
+      const rev = await req(PROD, '/api/calendario-ics/token', { method: 'POST', headers: authHdr, body: { acao: 'revogar', id: createdToken.id } });
+      ok('revogar token → 200', rev.status === 200 && rev.body.ok === true, `status=${rev.status}`);
+      const after = await req(PROD, '/api/calendario-ics?token=' + token);
+      ok('ICS com token revogado → 404', after.status === 404, `status=${after.status}`);
     } else {
-      ok('token de calendário existe no config', false, 'calendario_token ausente');
+      ok('token de calendário gerado', false, 'nenhum token devolvido');
     }
   }
 
   // ─────────────────────────────────────────────
-  section('9. FRONTEND EM PRODUÇÃO — assets e segredos');
+  // P1-6: o frontend em produção é o app Go/WASM (cmd/web + ExportStatic),
+  // não o React/Vite. Não existe mais /assets/index-*.js nem chunk
+  // pdf-engine; o bundle é /app.js + /web/app.wasm.
+  section('9. FRONTEND GO/WASM EM PRODUÇÃO — assets e segredos');
   {
     const home = await req(PROD, '/');
     ok('homepage → 200', home.status === 200);
-    ok('HTML tem div#root', String(home.body).includes('id="root"'));
+    ok('HTML referencia /app.js (runtime Go)', String(home.body).includes('/app.js'));
+    ok('HTML referencia /wasm_exec.js', String(home.body).includes('/wasm_exec.js'));
+    ok('HTML referencia /web/app.wasm', String(home.body).includes('/web/app.wasm'));
     ok('HTML sem service_role', !String(home.body).includes('service_role'));
-    const jsMatch = String(home.body).match(/src="(\/assets\/index[^"]+\.js)"/);
-    ok('bundle JS principal encontrado', !!jsMatch);
-    if (jsMatch) {
-      const js = await req(PROD, jsMatch[1]);
-      ok('bundle JS → 200', js.status === 200);
-      ok('bundle > 100KB', js.text.length > 100000, Math.round(js.text.length / 1024) + 'KB');
-      // Segmentos ÚNICOS da SRK (assinatura e trecho do payload após o claim role).
-      // (o começo do payload é idêntico ao da anon key — por isso não serve de teste)
-      ok('bundle SEM segredos (segmentos únicos da SRK ausentes)',
-        !js.text.includes(SRK.slice(-43)) && !js.text.includes(SRK.split('.')[1].slice(50, 110)));
-      ok('bundle contém integração Supabase', js.text.includes('supabase'));
-      ok('bundle contém login Google (OAuth)', js.text.includes('signInWithGoogle') || js.text.includes('google'));
-      // O gerador fica em chunk sob demanda para não atrasar a abertura do PWA.
-      const pdfMatch = js.text.match(/(?:\.\/|assets\/)(pdf-engine-[A-Za-z0-9_-]+\.js)/);
-      if (pdfMatch) {
-        const pdfChunk = await req(PROD, '/assets/' + pdfMatch[1]);
-        ok('gerador de PDF separado e disponível', pdfChunk.status === 200 && pdfChunk.text.length > 100000);
-      } else {
-        ok('gerador de PDF separado referenciado pelo app', false, 'chunk pdf-engine não encontrado');
-      }
-    }
-    const cssMatch = String(home.body).match(/href="(\/assets\/[^"]+\.css)"/);
-    if (cssMatch) {
-      const css = await req(PROD, cssMatch[1]);
-      ok('CSS principal → 200 e com regras', css.status === 200 && css.text.length > 10000);
-    }
+    ok('HTML sem react-dom', !String(home.body).toLowerCase().includes('react-dom'));
+    const js = await req(PROD, '/app.js');
+    ok('runtime /app.js → 200', js.status === 200);
+    ok('runtime carrega web/app.wasm', String(js.text).includes('web/app.wasm'));
+    ok('runtime SEM react-dom', !String(js.text).toLowerCase().includes('react-dom'));
+    ok('runtime expõe config pública goappEnv (SUPABASE_URL)', String(js.text).includes('goappEnv') && String(js.text).includes('SUPABASE_URL'));
+    // Segmentos ÚNICOS da SRK (assinatura e trecho do payload após o claim role).
+    // (o começo do payload é idêntico ao da anon key — por isso não serve de teste)
+    ok('runtime SEM segredos (segmentos únicos da SRK ausentes)',
+      !js.text.includes(SRK.slice(-43)) && !js.text.includes(SRK.split('.')[1].slice(50, 110)));
+    const wasm = await req(PROD, '/web/app.wasm');
+    ok('WASM /web/app.wasm → 200', wasm.status === 200);
+    ok('WASM > 1MB', wasm.text.length > 1000000, Math.round(wasm.text.length / 1024) + 'KB');
+    const css = await req(PROD, '/web/inovar.css');
+    ok('CSS Go /web/inovar.css → 200 e com regras', css.status === 200 && css.text.length > 10000);
   }
 
   // ─────────────────────────────────────────────

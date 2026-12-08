@@ -20,7 +20,11 @@ var errTechnicianSettingsNotFound = errors.New("technician settings are not stor
 var technicianSettingKeys = []string{
 	"businessName", "cnpj", "address", "name", "phone", "pixKey", "pixType",
 	"defaultReturnMonths", "defaultWarrantyDays", "defaultPrice", "assinatura",
-	"email_api_key", "email_from", "email_gmail_user", "email_gmail_pass", "email_google_account", "email_google_refresh_token",
+	"email_api_key", "email_from", "email_gmail_user", "email_google_account", "email_google_refresh_token",
+	// P1-4: "email_gmail_pass" (senha de app do Gmail) não é mais aceita em
+	// gravação. O valor legado ainda pode existir no tecnico.json até a
+	// migração para o OAuth, e é removido na gravação quando a conta Google
+	// já está conectada (ver save) e no momento da conexão (GoogleEmailHandler).
 	"tiposServicosCustom", "mensagensWhats", "lembrete_intervalo_dias",
 	"tiposFixosRemovidos", "tiposFixosEditados",
 	// P1-2: the calendar feed no longer uses the single calendario_token and
@@ -165,6 +169,12 @@ func (h SettingsHandler) save(w http.ResponseWriter, r *http.Request) {
 	// saved. The feed ignores it; per-user tokens live in calendario_tokens
 	// and are managed only by /api/calendario-ics/token.
 	delete(current, "calendario_token")
+	// P1-4: a senha de app do Gmail é legada e não é mais aceita. Quando a
+	// conta Google já está conectada (OAuth), a senha armazenada é removida
+	// do tecnico.json na primeira gravação de configurações após a migração.
+	if !rawEmpty(current["email_google_refresh_token"]) {
+		delete(current, "email_gmail_pass")
+	}
 	if rawEmpty(current["email_api_key"]) && h.EmailAPIKey != "" {
 		current["email_api_key"] = rawJSON(h.EmailAPIKey)
 	}
@@ -283,7 +293,7 @@ func maskTechnicianSettings(config map[string]json.RawMessage) map[string]json.R
 
 func isSensitiveSetting(key string) bool {
 	switch key {
-	case "email_gmail_user", "email_gmail_pass", "email_api_key", "email_google_refresh_token":
+	case "email_gmail_user", "email_api_key", "email_google_refresh_token":
 		return true
 	default:
 		return false

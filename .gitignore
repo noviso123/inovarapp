@@ -1,6 +1,9 @@
-﻿# Logs
+# Logs
 logs
 *.log
+coverage.out
+*.test
+*.out
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
@@ -10,12 +13,12 @@ lerna-debug.log*
 node_modules
 dist
 dist-go/
+.vercel/
 dist-ssr
 *.local
-web/app.wasm
-internal/ui/webapp/static/web/app.wasm
-core/ui/webapp/static/web/app.wasm
+*.wasm
 desktop.exe
+InovarApp.exe
 mobile/www/
 /build/
 
@@ -51,6 +54,10 @@ android/.gradle/
 android/**/build/
 android/local.properties
 android/app/src/main/assets/public/
+android/app/google-services.json
+*.keystore
+*.jks
+*.p12
 ios/Pods/
 ios/DerivedData/
 ios/App/App/public/

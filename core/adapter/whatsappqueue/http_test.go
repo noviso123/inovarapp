@@ -114,4 +114,3 @@ func queueHandlerWithServiceRole(t *testing.T, server *httptest.Server) HTTPHand
 	}
 	return HTTPHandler{Supabase: db}
 }
-

@@ -1,6 +1,6 @@
 # InovarApp Desktop — Wails
 
-O runner exibe a interface `internal/ui/webapp` em uma WebView e reutiliza o
+O runner exibe a interface `core/ui/webapp` em uma WebView e reutiliza o
 mesmo servidor Go e os mesmos handlers de API. A UI, o CSS e o WebAssembly são
 os mesmos do alvo web. O hook de pré-build do Wails compila e sincroniza o WASM
 antes de gerar o executável.
@@ -31,9 +31,11 @@ sendo aplicadas pelas chamadas da UI.
 - Sem NSIS, `scripts/package-desktop.ps1` gera um ZIP portátil contendo o
   executável e os scripts por usuário `install-desktop.ps1`/
   `uninstall-desktop.ps1`; instalar registra o protocolo OAuth no perfil atual,
-  sem exigir privilégios de administrador. O pacote leva somente a URL e a
-  chave anônima pública do Supabase; service-role e segredos de provedores não
-  são incluídos.
+  sem exigir privilégios de administrador. A configuração pública do Supabase
+  (URL e chave anônima) vai embutida no executável via `-ldflags` e é a única
+  fonte de configuração do pacote: nenhum arquivo `.env.local` é escrito no
+  ZIP nem copiado para a instalação, e service-role e segredos de provedores
+  não são incluídos em lugar nenhum do pacote.
   Extraia o ZIP e execute `powershell -ExecutionPolicy Bypass -File .\install-desktop.ps1`;
   para remover, execute o `uninstall-desktop.ps1` do próprio pacote.
 

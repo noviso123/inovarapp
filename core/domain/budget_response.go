@@ -33,8 +33,10 @@ func ParseBudgetResponseAction(value string) (BudgetResponseAction, error) {
 }
 
 // PlanBudgetResponse applies the shared owner, signature, and idempotency rules.
-// Persisting signatures and status remains an adapter concern because the legacy
-// database stores the signature inside the JSON description column.
+// Persisting signatures and status remains an adapter concern: legacy budgets
+// keep the signature embedded in the JSON description column, while new
+// approvals store the image in private Storage and keep only its object path
+// (see BudgetSignatureStoragePath) in the metadata.
 func PlanBudgetResponse(role Role, action BudgetResponseAction, currentStatus string, ownsBudget, hasSignature bool) (string, error) {
 	if action != BudgetResponseApprove && action != BudgetResponseDecline {
 		return "", ErrInvalidBudgetResponseAction

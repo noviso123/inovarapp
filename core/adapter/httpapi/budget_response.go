@@ -77,9 +77,15 @@ func (h BudgetResponseHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		writeAccountJSON(w, http.StatusBadRequest, accountResponse{Error: "Ação inválida"})
 		return
 	}
-	if len(request.Signature) > 400000 {
-		writeAccountJSON(w, http.StatusRequestEntityTooLarge, accountResponse{Error: "Assinatura muito grande"})
-		return
+	if strings.TrimSpace(request.Signature) != "" {
+		if err := domain.ValidateBudgetSignature(request.Signature); err != nil {
+			if errors.Is(err, domain.ErrBudgetSignatureTooLarge) {
+				writeAccountJSON(w, http.StatusRequestEntityTooLarge, accountResponse{Error: "Assinatura muito grande"})
+			} else {
+				writeAccountJSON(w, http.StatusBadRequest, accountResponse{Error: "Assinatura inválida"})
+			}
+			return
+		}
 	}
 	caller, err := h.Supabase.AuthenticateCaller(r.Context(), supabase.BearerToken(r.Header.Get("Authorization")))
 	if err != nil {
@@ -97,7 +103,7 @@ func (h BudgetResponseHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		customerID, err := h.callerCustomerID(r.Context(), caller)
 		ownsBudget = err == nil && customerID != "" && customerID == budget.ClientID
 	}
-	newStatus, err := domain.PlanBudgetResponse(caller.Role, action, budget.Status, ownsBudget, request.Signature != "")
+	newStatus, err := domain.PlanBudgetResponse(caller.Role, action, budget.Status, ownsBudget, strings.TrimSpace(request.Signature) != "")
 	if err != nil {
 		switch {
 		case errors.Is(err, domain.ErrBudgetNotOwned):
@@ -112,6 +118,28 @@ func (h BudgetResponseHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	// New signatures go to private Storage; only the object path is kept in the
+	// metadata, so the base64 blob no longer lives inside budgets.descricao.
+	// The upload happens before the status patch: a Storage failure rejects the
+	// response instead of silently falling back to embedding the blob.
+	signaturePath := ""
+	if strings.TrimSpace(request.Signature) != "" {
+		image, contentType, err := domain.DecodeBudgetSignature(request.Signature)
+		if err != nil {
+			writeAccountJSON(w, http.StatusBadRequest, accountResponse{Error: "Assinatura inválida"})
+			return
+		}
+		signaturePath, err = domain.BudgetSignatureStoragePath(budget.ID, contentType)
+		if err != nil {
+			writeAccountJSON(w, http.StatusInternalServerError, accountResponse{Error: "Falha ao salvar a assinatura"})
+			return
+		}
+		if err := h.Supabase.UpsertPrivateObject(r.Context(), signaturePath, contentType, image); err != nil {
+			writeAccountJSON(w, http.StatusInternalServerError, accountResponse{Error: "Falha ao salvar a assinatura"})
+			return
+		}
+	}
+
 	metadata := make(budgetResponseMetadata)
 	if budget.Description != "" {
 		_ = json.Unmarshal([]byte(budget.Description), &metadata)
@@ -121,17 +149,18 @@ func (h BudgetResponseHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	}
 	var signedAt any
 	var signedAtRaw json.RawMessage
-	if request.Signature != "" {
+	if strings.TrimSpace(request.Signature) != "" {
 		at := h.now().UTC().Format("2006-01-02T15:04:05.000Z")
 		signedAt, signedAtRaw = at, mustRawJSON(at)
 	} else {
 		signedAtRaw = json.RawMessage("null")
 	}
-	var signatureValue any
-	if request.Signature != "" {
-		signatureValue = request.Signature
+	// The embedded blob is cleared: legacy budgets keep their stored signature
+	// readable, but new approvals must not duplicate it in the description.
+	metadata["assinatura"] = json.RawMessage("null")
+	if signaturePath != "" {
+		metadata["assinatura_path"] = mustRawJSON(signaturePath)
 	}
-	metadata["assinatura"] = mustRawJSON(signatureValue)
 	metadata["assinatura_em"] = signedAtRaw
 	metadata["resposta_cliente"] = mustRawJSON(action)
 	encodedMetadata, err := json.Marshal(metadata)

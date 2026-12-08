@@ -121,7 +121,7 @@ func (p *serviceCatalogPage) disconnectTeamGoogleEmail(ctx app.Context, event ap
 		} else {
 			p.teamEmailGoogleConnected = false
 			p.teamEmailGoogleAccount = ""
-			p.teamEmailNotice = "Gmail desconectado. Os envios automáticos voltarão ao canal SMTP manual, se configurado."
+			p.teamEmailNotice = "Gmail desconectado. Os envios automáticos ficam desativados até conectar o Google novamente."
 		}
 		ctx.Update()
 	}()

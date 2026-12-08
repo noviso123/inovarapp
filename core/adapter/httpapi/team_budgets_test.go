@@ -21,7 +21,7 @@ func TestMergeReceivedBudgetMetadataUsesDatabaseAndSnapshotFallbacks(t *testing.
 	serviceID := staleServiceID
 	signature, signedAt := "data:image/png;base64,snapshot", "2026-10-03T12:34:56Z"
 	row := mutableBudgetRow{
-		ID: budgetID, Number: "database-number", Description: `{"custom":"keep","assinatura":"","assinatura_em":null,"applianceId":""}`,
+		ID: budgetID, Number: "database-number", Description: `{"custom":"keep","assinatura":"","assinatura_path":"assinaturas-orcamento/22222222-2222-4222-8222-222222222222.png","assinatura_em":null,"applianceId":""}`,
 		ServiceID: databaseServiceID, Status: "APROVADO", TotalValue: 250,
 	}
 	snapshot := &domain.BudgetEstimate{
@@ -39,7 +39,7 @@ func TestMergeReceivedBudgetMetadataUsesDatabaseAndSnapshotFallbacks(t *testing.
 	}
 	for key, want := range map[string]any{
 		"custom": "keep", "numero": "snapshot-number", "applianceId": applianceID,
-		"service_id": databaseServiceID, "assinatura": signature, "assinatura_em": signedAt,
+		"service_id": databaseServiceID, "assinatura": signature, "assinatura_path": "assinaturas-orcamento/22222222-2222-4222-8222-222222222222.png", "assinatura_em": signedAt,
 		"pago": true, "pago_em": "2026-10-05T01:00:00Z", "valor_recebido": float64(999),
 	} {
 		if metadata[key] != want {

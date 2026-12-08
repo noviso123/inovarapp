@@ -1,0 +1,90 @@
+# Go CI — vet, testes, build WASM e build Vercel (sem deploy).
+#
+# Por que este workflow existe (P2-5): o repo tinha CI só para o build iOS
+# (.github/workflows/ios-build.yml). Os 110 arquivos *_test.go (~522 funções
+# de teste) não eram executados automaticamente em lugar nenhum.
+#
+# O workflow NÃO usa segredos/credenciais (só leitura do repo) e NÃO faz
+# deploy — ele valida o mesmo código que a Vercel compila no deploy.
+#
+# Exclusões deliberadas (validadas localmente em 2026-12-08):
+# - `GOOS=js GOARCH=wasm go build ./...` NÃO funciona: o pacote
+#   cmd/web/desktop (Wails) não compila para js/wasm
+#   (application.go: undefined: app.CreateApp). O alvo WASM real é
+#   ./cmd/web — o mesmo que cmd/web/vercelbuild compila — e é ele que o
+#   workflow compila.
+# - `npm test` (node --test scripts/vercel-go-toolchain.test.mjs) NÃO está
+#   incluído: 2 dos 15 testes falham sempre que o Go fixado (1.26.0) está no
+#   PATH, porque assumem que não há Go do sistema — exatamente o ambiente
+#   que actions/setup-go cria. Defeito pré-existente nos testes, fora do
+#   escopo do P2-5; precisa de correção própria (isolar o PATH nos testes)
+#   antes de entrar no CI. Sem Go no PATH, os 15 testes passam.
+# - `gofmt -l` NÃO está incluído: 20 arquivos têm drift pré-existente de
+#   formatação (gofmt 1.26), e formatá-los tocaria arquivos de outros itens.
+#   Limpeza de formatação é item próprio, fora do escopo do P2-5.
+#   scripts/vercel-go-toolchain.mjs importam só builtins do Node
+#   (node:*) e scripts do próprio repo; o build usa o Go do setup-go
+#   (versão exata do go.mod), sem download de toolchain.
+name: Go CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'api/**'
+      - 'cmd/**'
+      - 'core/**'
+      - 'public/**'
+      - 'scripts/**'
+      - 'web/**'
+      - 'package*.json'
+      - 'go.*'
+      - '.github/workflows/go-ci.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'api/**'
+      - 'cmd/**'
+      - 'core/**'
+      - 'public/**'
+      - 'scripts/**'
+      - 'web/**'
+      - 'package*.json'
+      - 'go.*'
+      - '.github/workflows/go-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: go-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Go version
+        run: go version
+      - name: go vet
+        run: go vet ./...
+      - name: go test
+        run: go test ./...
+      - name: go build (linux)
+        run: go build ./...
+      - name: Build WASM frontend
+        run: GOOS=js GOARCH=wasm go build -trimpath -ldflags='-s -w' -o /tmp/app.wasm ./cmd/web
+      - name: Build Vercel bundle
+        run: npm run build

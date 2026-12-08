@@ -641,4 +641,3 @@ func (p *serviceCatalogPage) selectTeamHistoryType(ctx app.Context, event app.Ev
 	updateTeamHistoryServiceType(p.teamHistoryForm, p.teamProfile, event.Get("target").Get("value").String())
 	ctx.Update()
 }
-

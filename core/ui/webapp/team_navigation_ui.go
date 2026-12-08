@@ -223,4 +223,3 @@ func teamMobileNavLabel(anchor string) string {
 		return "Painel"
 	}
 }
-

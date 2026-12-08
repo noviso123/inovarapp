@@ -49,19 +49,29 @@ func TestVercelConfigurationShipsGoWASMAndRoutesGoAPIs(t *testing.T) {
 	}
 }
 
-func TestVercelUploadExcludesLegacyNodeFunctionsThatShadowGoRewrites(t *testing.T) {
-	data, err := os.ReadFile("../.vercelignore")
+// P1-6: as funções Node legadas (api/*.js) foram removidas do repositório,
+// então não há mais o que excluir no .vercelignore. O guarda agora é
+// estrutural: nenhum arquivo .js pode existir sob api/, senão a Vercel o
+// serviria como função serverless e ele ganharia dos rewrites Go.
+func TestVercelUploadHasNoLegacyNodeFunctionsThatShadowGoRewrites(t *testing.T) {
+	entries, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatal(err)
 	}
-	ignore := string(data)
-	for _, pattern := range []string{"/api/*.js", "/api/**/*.js"} {
-		if !strings.Contains(ignore, pattern) {
-			t.Fatalf("Vercel upload must exclude legacy Node functions using %q; rewrites otherwise lose to filesystem routes", pattern)
+	for _, entry := range entries {
+		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".js") {
+			t.Fatalf("legacy Node function still present in api/: %s (removido no P1-6; nada em api/ pode sombrear os rewrites Go)", entry.Name())
 		}
 	}
 	if _, err := os.Stat("go.go"); err != nil {
 		t.Fatalf("Go dispatcher must remain in api/: %v", err)
+	}
+	ignore, err := os.ReadFile("../.vercelignore")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(ignore), "api/go_test.go") {
+		t.Fatal(".vercelignore must keep excluding api/go_test.go from the Vercel upload")
 	}
 }
 

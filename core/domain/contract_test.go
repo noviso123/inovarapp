@@ -13,7 +13,7 @@ import (
 // still-supported local backup/client schema. Adding or removing a field in
 // either source now requires an explicit migration decision.
 func TestCoreModelsMatchTypeScriptDataContracts(t *testing.T) {
-	source, err := os.ReadFile("../../src/types/index.ts")
+	source, err := os.ReadFile("testdata/react-types-index.ts")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +48,7 @@ func TestCoreModelsMatchTypeScriptDataContracts(t *testing.T) {
 }
 
 func TestCoreEnumsMatchTypeScriptLiteralUnions(t *testing.T) {
-	source, err := os.ReadFile("../../src/types/index.ts")
+	source, err := os.ReadFile("testdata/react-types-index.ts")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestCoreEnumsMatchTypeScriptLiteralUnions(t *testing.T) {
 }
 
 func TestInlineModelEnumsMatchGoCore(t *testing.T) {
-	source, err := os.ReadFile("../../src/types/index.ts")
+	source, err := os.ReadFile("testdata/react-types-index.ts")
 	if err != nil {
 		t.Fatal(err)
 	}

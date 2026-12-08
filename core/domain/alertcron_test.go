@@ -67,4 +67,3 @@ func TestPreventiveCycleKeepsExplicitReturnFromSameDayService(t *testing.T) {
 		t.Fatalf("explicit cycle lost: %+v", got)
 	}
 }
-

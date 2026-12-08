@@ -189,6 +189,12 @@ func (p *serviceCatalogPage) detailedTeamBudgetsPanel() app.UI {
 	)
 }
 
+// teamBudgetHasSignature accepts both the legacy signature embedded in the
+// budget metadata and the Storage object path used by new approvals.
+func teamBudgetHasSignature(budget domain.BudgetEstimate) bool {
+	return (budget.Signature != nil && *budget.Signature != "") || (budget.SignaturePath != nil && *budget.SignaturePath != "")
+}
+
 func (p *serviceCatalogPage) detailedTeamBudgetCard(budget domain.BudgetEstimate) app.UI {
 	label, tone := detailedTeamBudgetStatus(budget.Status)
 	date, valid := portalDate(budget.Date), portalDate(budget.ValidUntil)
@@ -226,7 +232,7 @@ func (p *serviceCatalogPage) detailedTeamBudgetCard(budget domain.BudgetEstimate
 	if strings.TrimSpace(budget.Notes) != "" {
 		lines = append(lines, app.P().Class("portal-service__date").Body(app.Text("Observações: "+budget.Notes)))
 	}
-	if budget.Signature != nil && *budget.Signature != "" {
+	if teamBudgetHasSignature(budget) {
 		signed := "Assinatura digital registrada"
 		if budget.SignedAt != nil {
 			signed += " em " + portalDateTime(*budget.SignedAt)

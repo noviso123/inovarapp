@@ -26,6 +26,17 @@ func TestBuildServiceCompletionKeepsLegacyMarkersAndClampsReturnDate(t *testing.
 	}
 }
 
+func TestBuildServiceCompletionRoundsTotalToCents(t *testing.T) {
+	now := time.Date(2026, time.October, 3, 12, 0, 0, 0, time.UTC)
+	completion, err := BuildServiceCompletion("Limpeza de Ar", "PIX", map[string]any{}, 0.1, 0.2, 90, 1, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if completion.Total != 0.3 {
+		t.Fatalf("completion total = %v, want 0.3", completion.Total)
+	}
+}
+
 func TestBuildServiceCompletionRejectsMissingRequiredFieldsAndClampsWarranty(t *testing.T) {
 	now := time.Date(2026, time.October, 3, 12, 0, 0, 0, time.UTC)
 	if _, err := BuildServiceCompletion("", "PIX", map[string]any{}, 1, 0, 1, 6, now); err != ErrInvalidServiceCompletion {

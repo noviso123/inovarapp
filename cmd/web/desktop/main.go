@@ -16,7 +16,12 @@ var bundledSupabaseURL string
 var bundledSupabaseAnonKey string
 var bundledAPIBaseURL string
 
-func main() {
+// applyBundledConfig publica no ambiente do processo a configuração embutida
+// no binário via -ldflags (scripts/package-desktop.ps1). É a única fonte de
+// configuração do aplicativo empacotado: nenhum arquivo .env.local acompanha
+// o pacote portátil nem a instalação. Valores embutidos vazios nunca apagam
+// variáveis já definidas no ambiente.
+func applyBundledConfig() {
 	if value := strings.TrimSpace(bundledSupabaseURL); value != "" {
 		_ = os.Setenv("SUPABASE_URL", value)
 	}
@@ -26,6 +31,10 @@ func main() {
 	if value := strings.TrimSpace(bundledAPIBaseURL); value != "" {
 		_ = os.Setenv("GOAPP_API_BASE_URL", value)
 	}
+}
+
+func main() {
+	applyBundledConfig()
 	if err := setDesktopWorkingDirectory(); err != nil {
 		log.Fatalf("não foi possível abrir a pasta do aplicativo: %v", err)
 	}

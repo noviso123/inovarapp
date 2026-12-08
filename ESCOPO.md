@@ -12,7 +12,7 @@ cliente, 100% sincronizados com o banco Supabase (PostgreSQL + Auth + RLS).
   com data/hora → execução → OS em PDF com garantia → lembretes automáticos.
 - **Login único:** técnicos (Gabriel, Jhonatan — ADMIN) e clientes no mesmo banco.
 - **Comunicação automática:** WhatsApp pelo serviço próprio em Go (pareamento e envios), e-mail (Gmail
-  SMTP) e notificações no app (sino + push do navegador).
+  API via OAuth — P1-4; o SMTP com senha de app é legado, fora da UI) e notificações no app (sino + push do navegador).
 
 ## 2. Segurança (RLS em todas as tabelas)
 - ADMIN/TECNICO: veem e editam tudo. CLIENTE: só o próprio cadastro/aparelhos/
@@ -36,7 +36,7 @@ Documentos (OS/orçamentos em PDF) no Storage privado com links assinados.
 - **Serviços de Campo:** catálogo com tipos fixos + **tipos cadastrados pelo
   admin**; checklists técnicos por tipo; OS em PDF com **assinatura do técnico**.
 - **Clientes:** cadastrar (com **criação automática de conta de acesso** — senha
-  inicial 123456), **editar**, excluir; ficha técnica de aparelhos com edição
+  temporária aleatória e única por cliente, expira em 7 dias — P1-1), **editar**, excluir; ficha técnica de aparelhos com edição
   sincronizada; ligar e WhatsApp.
 - **Chamados:** solicitações dos clientes em tempo real — **Agendar Serviço**
   (data + hora, cria agenda e avisa o cliente no WhatsApp), concluir, excluir.
@@ -68,11 +68,11 @@ Documentos (OS/orçamentos em PDF) no Storage privado com links assinados.
 
 ## 7. Produção
 - App: https://inovarapp.vercel.app (Vercel, projeto inovarapp)
-- Cron diário: /api/cron/alertas (09h, protegido por secret)
+- Cron: ver CRON.md — agendamento único e documentado (pg_cron no Supabase + cron diário da Vercel de fallback). Endpoints protegidos por secret: /api/cron/alertas (diário 09h BRT), /api/cron/agenda-uma-hora (a cada 15 min) e /api/cron/whatsapp-fila (a cada minuto).
 - Funções serverless (7): contas, whatsapp, email, documentos, configuracoes,
   orcamento-resposta, cron/alertas — service_role nunca exposto ao navegador
 - Código espelhado: arcondicapp e clima-hvac-app (git, 100% idênticos)
-- E-mail: Gmail SMTP (senha de app — qualquer destinatário, sem domínio)
+- E-mail: Gmail API via OAuth (P1-4 — ao conectar o Google, a senha de app legada é apagada; SMTP com senha de app só enquanto não houver refresh token)
 - WhatsApp: o app usa uma única sessão (`WHATSAPP_OWN_SESSION`, padrão `inovar`) no serviço próprio em Go, configurado no servidor por `WHATSAPP_OWN_URL` e `WHATSAPP_OWN_TOKEN`. É possível desconectar e reconectar o mesmo número ou trocar o número na mesma sessão. O handler Go do app roda na Vercel; a sessão do WhatsApp precisa de processo e armazenamento persistentes e ainda não está configurada em produção neste repositório. O fluxo integrado cobre QR/código por telefone e envios de texto/PDF; caixa de entrada sincronizada e eventos recebidos ainda não estão ligados ao app.
 
 ## 8. Validação executada (05/09/2026)

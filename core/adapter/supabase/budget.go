@@ -56,12 +56,16 @@ type budgetMetadata struct {
 	Notes          string              `json:"notes"`
 	Signature      *string             `json:"assinatura"`
 	SignedAt       *string             `json:"assinatura_em"`
-	Paid           bool                `json:"pago"`
-	PaidAt         *string             `json:"pago_em"`
-	AmountReceived *float64            `json:"valor_recebido"`
-	CancelledAt    *string             `json:"cancelado_em"`
-	ApplianceID    *string             `json:"applianceId"`
-	ServiceID      *string             `json:"service_id,omitempty"`
+	// SignaturePath is the private Storage object path for approvals recorded
+	// after the P2-7 migration. Legacy budgets keep the embedded base64 blob
+	// in Signature; both forms are read, only the path is written for new ones.
+	SignaturePath  *string  `json:"assinatura_path"`
+	Paid           bool     `json:"pago"`
+	PaidAt         *string  `json:"pago_em"`
+	AmountReceived *float64 `json:"valor_recebido"`
+	CancelledAt    *string  `json:"cancelado_em"`
+	ApplianceID    *string  `json:"applianceId"`
+	ServiceID      *string  `json:"service_id,omitempty"`
 }
 
 // MapSupabaseBudgetToLocal preserves the legacy JSON metadata and database fallbacks.
@@ -82,7 +86,7 @@ func MapSupabaseBudgetToLocal(row SupabaseBudget) domain.BudgetEstimate {
 		}}
 	}
 
-	totalValue := numberOrZeroFloat(row.LaborValue) + numberOrZeroFloat(row.MaterialsValue)
+	totalValue := domain.RoundToCents(numberOrZeroFloat(row.LaborValue) + numberOrZeroFloat(row.MaterialsValue))
 	if totalValue == 0 {
 		totalValue = numberOrZeroFloat(meta.TotalValue)
 	}
@@ -115,7 +119,7 @@ func MapSupabaseBudgetToLocal(row SupabaseBudget) domain.BudgetEstimate {
 		ExecutionTime: firstNonEmpty(meta.ExecutionTime, "A combinar"),
 		WarrantyTerms: firstNonEmpty(meta.WarrantyTerms, "Não informado — parametrização não registrada neste orçamento"),
 		Status:        status, CancelledAt: nonEmptyPointer(meta.CancelledAt), Notes: meta.Notes, Signature: nonEmptyPointer(meta.Signature),
-		SignedAt: nonEmptyPointer(meta.SignedAt), Paid: boolPointer(meta.Paid),
+		SignaturePath: nonEmptyPointer(meta.SignaturePath), SignedAt: nonEmptyPointer(meta.SignedAt), Paid: boolPointer(meta.Paid),
 		PaidAt: nonEmptyPointer(meta.PaidAt), AmountReceived: cloneFloat(meta.AmountReceived),
 		ApplianceID: nonEmptyPointer(meta.ApplianceID), ServiceID: serviceID,
 	}
@@ -125,13 +129,15 @@ func MapSupabaseBudgetToLocal(row SupabaseBudget) domain.BudgetEstimate {
 func MapLocalBudgetToSupabase(budget domain.BudgetEstimate, number, clientID, technician string) (SupabaseBudgetWrite, error) {
 	var labor, materials float64
 	for _, item := range budget.Items {
-		amount := numberOrZeroFloat(item.TotalPrice)
+		amount := domain.RoundToCents(numberOrZeroFloat(item.TotalPrice))
 		if item.Category == domain.BudgetItemService {
 			labor += amount
 		} else {
 			materials += amount
 		}
 	}
+	labor = domain.RoundToCents(labor)
+	materials = domain.RoundToCents(materials)
 
 	meta := budgetMetadata{
 		Number: number, ClientName: budget.ClientName, ClientPhone: budget.ClientPhone,
@@ -140,7 +146,7 @@ func MapLocalBudgetToSupabase(budget domain.BudgetEstimate, number, clientID, te
 		Items: budget.Items, Discount: budget.Discount, TotalValue: budget.TotalValue,
 		ExecutionTime: budget.ExecutionTime, WarrantyTerms: budget.WarrantyTerms,
 		Notes: budget.Notes, Signature: nonEmptyPointer(budget.Signature),
-		SignedAt: nonEmptyPointer(budget.SignedAt), CancelledAt: nonEmptyPointer(budget.CancelledAt), Paid: budget.Paid != nil && *budget.Paid,
+		SignaturePath: nonEmptyPointer(budget.SignaturePath), SignedAt: nonEmptyPointer(budget.SignedAt), CancelledAt: nonEmptyPointer(budget.CancelledAt), Paid: budget.Paid != nil && *budget.Paid,
 		PaidAt: nonEmptyPointer(budget.PaidAt), AmountReceived: cloneFloat(budget.AmountReceived),
 		ApplianceID: nonEmptyPointer(budget.ApplianceID), ServiceID: nonEmptyPointer(budget.ServiceID),
 	}

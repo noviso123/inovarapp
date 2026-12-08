@@ -117,6 +117,24 @@ func TestFormatCalendarFeedUsesUTCAndEscapesUTF8Fields(t *testing.T) {
 	}
 }
 
+func TestFormatCalendarFeedConvertsBrasiliaStartToUTC(t *testing.T) {
+	// P2-10: o feed interpreta a hora agendada como horário de Brasília e
+	// emite DTSTART/DTEND em UTC (14:30 BRT = 17:30 UTC, sem DST desde 2019).
+	start := time.Date(2026, 12, 10, 14, 30, 0, 0, SaoPauloLocation())
+	event := CalendarEvent{
+		UID:     "inovar-x@inovarapp",
+		Summary: "Visita",
+		Start:   start,
+		End:     start.Add(2 * time.Hour),
+	}
+	ics := FormatCalendarFeed([]CalendarEvent{event}, time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC))
+	for _, want := range []string{"DTSTART:20261210T173000Z", "DTEND:20261210T193000Z"} {
+		if !strings.Contains(ics, want) {
+			t.Errorf("feed missing %q in:\n%s", want, ics)
+		}
+	}
+}
+
 func TestFormatCalendarFeedSupportsNoEvents(t *testing.T) {
 	ics := FormatCalendarFeed(nil, time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
 	if !strings.HasSuffix(ics, "END:VCALENDAR") || strings.Contains(ics, "BEGIN:VEVENT") {
