@@ -41,6 +41,13 @@ func Configured(config Config) bool {
 		strings.TrimSpace(config.Username) != "" && strings.TrimSpace(config.Password) != ""
 }
 
+// GoogleOAuthConfigured reports whether the Gmail API OAuth channel is
+// selected for this config. P1-4: a stored refresh token selects OAuth, and
+// the legacy Gmail app password must not be read or used in that case.
+func (c Config) GoogleOAuthConfigured() bool {
+	return strings.TrimSpace(c.GoogleRefreshToken) != ""
+}
+
 type SMTPSender struct{ Dialer *net.Dialer }
 
 func (s SMTPSender) Send(ctx context.Context, config Config, message Message) (string, error) {

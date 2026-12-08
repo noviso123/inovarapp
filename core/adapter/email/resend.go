@@ -47,8 +47,10 @@ func (s ResendSender) Send(ctx context.Context, config Config, message Message) 
 	return result.ID, nil
 }
 
-// ConfiguredSender keeps the legacy cron's Resend preference and uses the
-// Gmail SMTP configuration saved in technician settings as its fallback.
+// ConfiguredSender prefers the Gmail API OAuth channel and keeps the legacy
+// Resend and Gmail SMTP (app password) channels only as pre-migration
+// fallbacks. P1-4: once a Google refresh token is configured, the app
+// password is never consulted — not even if the OAuth send fails.
 type ConfiguredSender struct {
 	Resend Sender
 	SMTP   Sender
