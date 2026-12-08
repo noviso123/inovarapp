@@ -151,7 +151,7 @@ func (p *serviceCatalogPage) detailedTeamBudgetsPanel() app.UI {
 		finance = append(finance, app.P().Class("portal-section__intro").Body(app.Text(fmt.Sprintf("%s • R$ %.2f recebidos", customer.Name, customer.Value))))
 	}
 	filters := []app.UI{
-		app.Input().Type("search").Class("team-search-input").Placeholder("Buscar por cliente, aparelho ou telefone...").Value(p.teamBudgetSearch).OnInput(p.ValueTo(&p.teamBudgetSearch)),
+		app.Input().Type("search").Class("team-search-input").Attr("aria-label", "Buscar por cliente, aparelho ou telefone").Placeholder("Buscar por cliente, aparelho ou telefone...").Value(p.teamBudgetSearch).OnInput(p.ValueTo(&p.teamBudgetSearch)),
 		app.Select().Attr("value", p.teamBudgetFilter).OnChange(p.ValueTo(&p.teamBudgetFilter)).Body(
 			app.Option().Value("").Body(app.Text(fmt.Sprintf("Todos (%d)", len(budgets)))),
 			app.Option().Value(string(domain.BudgetPending)).Body(app.Text(fmt.Sprintf("Pendentes (%d)", pending))),
@@ -176,8 +176,8 @@ func (p *serviceCatalogPage) detailedTeamBudgetsPanel() app.UI {
 	return app.Section().ID("team-budgets").Class("portal-section").Body(
 		app.Div().Class("team-budget-page-heading").Body(
 			app.Div().Body(
-				app.P().Class("catalog__eyebrow").Body(app.Text("PROPOSTAS & ORÇAMENTOS • INOVAR REFRIGERAÇÃO")),
-				app.H2().Class("catalog__title").Body(app.Text("Propostas comerciais")),
+				app.P().Class("catalog__eyebrow").Body(app.Text("PROPOSTAS & ORÇAMENTOS • "+brandCompanyUpper)),
+				&teamSectionHeading{page: p, level: 2, className: "catalog__title", text: "Propostas comerciais", focusTarget: true},
 				app.P().Class("portal-section__intro").Body(app.Text("Crie, envie, acompanhe e converta propostas em ordens de serviço.")),
 			),
 			app.Button().Class("auth-submit team-budget-create-action").Type("button").OnClick(p.openTeamBudgetForm()).Body(app.Text("＋ Novo orçamento")),
@@ -233,7 +233,7 @@ func (p *serviceCatalogPage) detailedTeamBudgetCard(budget domain.BudgetEstimate
 		lines = append(lines, app.P().Class("portal-service__date").Body(app.Text("Observações: "+budget.Notes)))
 	}
 	if teamBudgetHasSignature(budget) {
-		signed := "Assinatura digital registrada"
+		signed := "Assinatura desenhada registrada"
 		if budget.SignedAt != nil {
 			signed += " em " + portalDateTime(*budget.SignedAt)
 		}
@@ -265,8 +265,16 @@ func (p *serviceCatalogPage) detailedTeamBudgetCard(budget domain.BudgetEstimate
 	if budget.Status == domain.BudgetPending || budget.Status == domain.BudgetApproved {
 		actions = append(actions, app.Button().Class("auth-link").Type("button").OnClick(p.openEditTeamBudget(budget)).Body(app.Text("Editar")))
 	}
+	var startHint app.UI = app.Div()
 	if budget.Status == domain.BudgetApproved && (budget.ServiceID == nil || *budget.ServiceID == "") {
-		actions = append(actions, app.Button().Class("auth-link").Type("button").Disabled(budget.ApplianceID == nil || *budget.ApplianceID == "").OnClick(p.startBudgetService(budget)).Body(app.Text("Iniciar ordem de serviço")))
+		noAppliance := budget.ApplianceID == nil || *budget.ApplianceID == ""
+		startButton := app.Button().Class("auth-link").Type("button").Disabled(noAppliance).OnClick(p.startBudgetService(budget)).Body(app.Text("Iniciar ordem de serviço"))
+		actions = append(actions, startButton)
+		if noAppliance {
+			startHintID := "team-budget-start-hint-" + budget.ID
+			startButton.Attr("aria-describedby", startHintID)
+			startHint = disabledReasonHint(startHintID, "Vincule um aparelho ao orçamento para iniciar a ordem de serviço.", true)
+		}
 	}
 	canCancel := budget.Status == domain.BudgetPending || budget.Status == domain.BudgetApproved
 	if budget.Paid != nil && *budget.Paid || budget.ServiceID != nil && strings.TrimSpace(*budget.ServiceID) != "" {
@@ -277,6 +285,7 @@ func (p *serviceCatalogPage) detailedTeamBudgetCard(budget domain.BudgetEstimate
 	}
 	actions = append(actions, app.Button().Class("auth-link team-budget-delete-action").Type("button").Disabled(p.teamBudgetBusy).OnClick(p.confirmTeamBudget(budget, "DELETE")).Body(app.Text("Excluir orçamento")))
 	lines = append(lines, app.Div().Class("portal-budget__actions team-budget-card-actions").Body(actions...))
+	lines = append(lines, startHint)
 	return app.Article().Class("portal-service").Body(lines...)
 }
 

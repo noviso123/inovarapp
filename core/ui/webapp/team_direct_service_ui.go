@@ -319,6 +319,11 @@ func (p *serviceCatalogPage) teamDirectServiceDialog() app.UI {
 	if f == nil {
 		return app.Div()
 	}
+	closeDialog := func(ctx app.Context, event app.Event) {
+		event.PreventDefault()
+		p.teamDirectServiceForm = nil
+		ctx.Update()
+	}
 	clientOptions := []app.UI{app.Option().Value("").Body(app.Text("Selecione um cliente"))}
 	for _, customer := range p.teamCustomers {
 		clientOptions = append(clientOptions, app.Option().Value(portalText(customer["id"])).Body(app.Text(portalText(customer["nome"]))))
@@ -365,11 +370,7 @@ func (p *serviceCatalogPage) teamDirectServiceDialog() app.UI {
 		fields = append(fields, app.P().Class("auth-notice").Body(app.Text("Este cliente não tem aparelhos. Cadastre o aparelho dele primeiro.")))
 	}
 	fields = append(fields, app.Div().Class("portal-budget__actions").Body(
-		app.Button().Class("auth-link").Type("button").Disabled(p.teamDirectServiceSaving).OnClick(func(ctx app.Context, event app.Event) {
-			event.PreventDefault()
-			p.teamDirectServiceForm = nil
-			ctx.Update()
-		}).Body(app.Text("Cancelar")),
+		app.Button().Class("auth-link").Type("button").Disabled(p.teamDirectServiceSaving).OnClick(closeDialog).Body(app.Text("Cancelar")),
 		app.Button().Class("auth-submit").Type("submit").Disabled(!canSave).Body(app.Text(func() string {
 			if f.ServiceID != "" {
 				return "Concluir Cadastro do Serviço"
@@ -377,9 +378,15 @@ func (p *serviceCatalogPage) teamDirectServiceDialog() app.UI {
 			return "Cadastrar Serviço"
 		}())),
 	))
-	return app.Div().Class("auth-backdrop").Body(app.Div().Class("auth-dialog team-direct-service-dialog").Body(
-		app.H2().Class("auth-dialog__title").Body(app.Text("Cadastrar Serviço")),
+	directServiceForm := app.Form().Class("auth-form team-direct-service-form").OnSubmit(p.saveTeamDirectService).Body(fields...)
+	if p.teamDirectServiceSaving {
+		directServiceForm.Attr("aria-busy", "true")
+	}
+	const dialogID = "team-direct-service-dialog"
+	return app.Div().Class("auth-backdrop").OnClick(dialogBackdropClick(closeDialog)).Body(app.Div().Class("auth-dialog team-direct-service-dialog").ID(dialogID).Role("dialog").Attr("aria-modal", "true").Attr("aria-labelledby", dialogTitleID(dialogID)).TabIndex(-1).OnKeyDown(dialogKeyHandler(dialogID, closeDialog)).Body(
+		&dialogFocusAnchor{dialogID: dialogID},
+		app.H2().ID(dialogTitleID(dialogID)).Class("auth-dialog__title").Body(app.Text("Cadastrar Serviço")),
 		app.P().Class("auth-dialog__intro").Body(app.Text("Registro direto — sem checklist")),
-		app.Form().Class("auth-form team-direct-service-form").OnSubmit(p.saveTeamDirectService).Body(fields...),
+		directServiceForm,
 	))
 }

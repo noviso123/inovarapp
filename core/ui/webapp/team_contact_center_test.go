@@ -9,6 +9,18 @@ import (
 	"inovarapp/core/domain"
 )
 
+// A-29: "ordem de serviço" is feminine — "encontrada", not "encontrado".
+func TestContactCenterEmptyHistoryUsesFeminineAgreement(t *testing.T) {
+	p := &serviceCatalogPage{teamQueueSection: teamQueueHistory}
+	markup := app.HTMLString(p.teamContactCenter())
+	if !strings.Contains(markup, "Nenhuma ordem de serviço no histórico encontrada.") {
+		t.Errorf("empty history must read 'encontrada'")
+	}
+	if strings.Contains(markup, "Nenhuma ordem de serviço no histórico encontrado.") {
+		t.Errorf("empty history must not use masculine 'encontrado'")
+	}
+}
+
 func TestTeamRequestStatusPayloadUsesLifecycleDateAndPreservesObservations(t *testing.T) {
 	tests := []struct {
 		name      string

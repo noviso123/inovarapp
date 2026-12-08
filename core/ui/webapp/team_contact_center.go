@@ -107,7 +107,7 @@ func (p *serviceCatalogPage) teamContactCenter() app.UI {
 		}).Body(app.Text(section.title+" "), app.Span().Body(app.Text(count))))
 	}
 	content := []app.UI{
-		app.Div().Class("catalog__heading").Body(app.Div().Body(app.P().Class("catalog__eyebrow").Body(app.Text("ATENDIMENTO")), app.H2().Class("catalog__title").Body(app.Text("Central de Atendimento"))), app.Span().Class("catalog__count").Body(app.Text("Retornos, chamados e ordens de serviço"))),
+		app.Div().Class("catalog__heading").Body(app.Div().Body(app.P().Class("catalog__eyebrow").Body(app.Text("ATENDIMENTO")), &teamSectionHeading{page: p, level: 2, className: "catalog__title", text: "Central de Atendimento", focusTarget: p.teamActiveSection == "contact"}), app.Span().Class("catalog__count").Body(app.Text("Retornos, chamados e ordens de serviço"))),
 		app.Div().Class("portal-budget__actions").Attr("role", "tablist").Body(tabs...),
 	}
 	if p.teamQueueSection == teamQueueReturns {
@@ -254,7 +254,7 @@ func (p *serviceCatalogPage) teamContactCenter() app.UI {
 			))
 		}
 		if len(cards) == 0 {
-			cards = append(cards, app.P().Class("portal-section__empty").Body(app.Text("Nenhuma ordem de serviço no histórico encontrado.")))
+			cards = append(cards, app.P().Class("portal-section__empty").Body(app.Text("Nenhuma ordem de serviço no histórico encontrada.")))
 		}
 		content = append(content, app.Label().Class("auth-field team-search-field").Body(app.Text("Buscar ordens de serviço"), app.Input().Type("search").Class("team-search-input").Value(p.teamQueueSearch).Placeholder("Cliente ou descrição...").OnInput(p.ValueTo(&p.teamQueueSearch))), app.Div().Class("service-grid").Body(cards...))
 	}
@@ -405,7 +405,7 @@ func (p *serviceCatalogPage) teamReturnQuickActions(item teamReturnItem) []app.U
 		if service := findOfflineService(p.teamServices, id); service != nil {
 			actions = append(actions,
 				app.Button().Class("auth-submit").Type("button").OnClick(p.openTeamCompletion(service)).Body(app.Text("Finalizar serviço")),
-				app.Button().Class("auth-link").Type("button").OnClick(p.requestTeamCancellation(id)).Body(app.Text("Cancelar OS")),
+				app.Button().Class("auth-link team-service-cancel-action").Type("button").OnClick(p.requestTeamCancellation(id)).Body(app.Text("Cancelar OS")),
 			)
 			break
 		}
@@ -482,7 +482,7 @@ func (p *serviceCatalogPage) teamRequestCard(service map[string]any, today strin
 	actions := []app.UI{}
 	if phone != "" {
 		actions = append(actions, app.A().Class("auth-submit").Href(teamRequestWhatsAppURL(service)).Target("_blank").Rel("noopener noreferrer").Body(app.Text("WhatsApp")))
-		actions = append(actions, app.Button().Class("auth-link").Type("button").OnClick(p.askTeamCustomerAction(teamDeleteServiceAction+id)).Body(app.Text("Excluir serviço")))
+		actions = append(actions, app.Button().Class("auth-link team-service-delete-action").Type("button").OnClick(p.askTeamCustomerAction(teamDeleteServiceAction+id)).Body(app.Text("Excluir serviço")))
 	}
 	if status == "PENDENTE" || status == "AGENDADO" {
 		if portalText(appliance["id"]) != "" {

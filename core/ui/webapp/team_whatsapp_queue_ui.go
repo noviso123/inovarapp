@@ -161,7 +161,7 @@ func (p *serviceCatalogPage) teamWhatsAppQueuePanel() app.UI {
 	}
 	content := []app.UI{
 		app.Div().Class("team-whatsapp-queue__heading").Body(
-			app.Div().Body(app.P().Class("catalog__eyebrow").Body(app.Text("AUTOMAÇÕES E ACOMPANHAMENTO")), app.H2().Class("catalog__title").Body(app.Text("Agendamentos e fila do WhatsApp")), app.P().Class("portal-section__intro").Body(app.Text("Veja mensagens futuras, pendentes, processando e o histórico recente de envios. Com as migrações e o worker ativos, a fila fica salva no Supabase enquanto a conta está desconectada e retoma os envios quando ela voltar. Lembretes ligados a horários, validade e credenciais expiram para evitar envios fora de contexto."))),
+			app.Div().Body(app.P().Class("catalog__eyebrow").Body(app.Text("AUTOMAÇÕES E ACOMPANHAMENTO")), &teamSectionHeading{page: p, level: 2, className: "catalog__title", text: "Agendamentos e fila do WhatsApp", focusTarget: true}, app.P().Class("portal-section__intro").Body(app.Text("Veja mensagens futuras, pendentes, processando e o histórico recente de envios. Com as migrações e o worker ativos, a fila fica salva no Supabase enquanto a conta está desconectada e retoma os envios quando ela voltar. Lembretes ligados a horários, validade e credenciais expiram para evitar envios fora de contexto."))),
 			app.Button().Class("auth-link team-whatsapp-queue__refresh").Type("button").Disabled(p.teamWhatsAppQueueLoading).OnClick(p.refreshWhatsAppQueue).Body(app.Text(map[bool]string{true: "Atualizando…", false: "Atualizar fila"}[p.teamWhatsAppQueueLoading])),
 		),
 	}

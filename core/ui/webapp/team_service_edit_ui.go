@@ -264,7 +264,7 @@ func (p *serviceCatalogPage) teamServiceReceiptEditPanel(service map[string]any)
 				p.teamServiceReceiptEdit = false
 				p.teamServiceEdit = nil
 			}).Body(app.Text("Cancelar")),
-			app.Button().Class("auth-submit").Type("button").Disabled(form.Saving).OnClick(p.saveTeamServiceEdit).Body(app.Text("Salvar no Banco")),
+			app.Button().Class("auth-submit").Type("button").Disabled(form.Saving).OnClick(p.saveTeamServiceEdit).Body(app.Text("Salvar serviço")),
 		),
 	)
 }
@@ -288,6 +288,12 @@ func (p *serviceCatalogPage) teamServiceEditDialog() app.UI {
 	f := p.teamServiceEdit
 	if f == nil {
 		return app.Div()
+	}
+	const dialogID = "team-service-edit-dialog"
+	closeDialog := func(ctx app.Context, event app.Event) {
+		event.PreventDefault()
+		p.teamServiceEdit = nil
+		ctx.Update()
 	}
 	entries := domain.BuildServiceCatalog(&p.teamProfile)
 	found := false
@@ -316,8 +322,9 @@ func (p *serviceCatalogPage) teamServiceEditDialog() app.UI {
 	if f.Date != f.OriginalDate && dateField == "data_agendamento" {
 		dateNotice = app.Div().Class("auth-notice").Body(app.Text("Ao salvar uma nova data, a Agenda será atualizada e o cliente será avisado pelo WhatsApp."))
 	}
-	return app.Div().Class("auth-backdrop team-service-edit-backdrop").Body(app.Div().Class("auth-dialog team-service-edit-dialog").Body(
-		app.H2().Class("auth-dialog__title").Body(app.Text("Editar serviço")),
+	return app.Div().Class("auth-backdrop team-service-edit-backdrop").OnClick(dialogBackdropClick(closeDialog)).Body(app.Div().Class("auth-dialog team-service-edit-dialog").ID(dialogID).Role("dialog").Attr("aria-modal", "true").Attr("aria-labelledby", dialogTitleID(dialogID)).TabIndex(-1).OnKeyDown(dialogKeyHandler(dialogID, closeDialog)).Body(
+		&dialogFocusAnchor{dialogID: dialogID},
+		app.H2().ID(dialogTitleID(dialogID)).Class("auth-dialog__title").Body(app.Text("Editar serviço")),
 		app.P().Class("auth-dialog__intro team-service-edit-intro").Body(app.Text(strings.Trim(strings.Join([]string{f.Customer, f.Appliance}, " • "), " •"))),
 		app.Label().Class("auth-field team-service-edit-field").Body(app.Text("Tipo de serviço"), app.Select().Attr("value", f.Type).OnChange(p.ValueTo(&f.Type)).Body(options...)),
 		field("Data do serviço", &f.Date, "date"), field("Valor (R$)", &f.Price, "number"),
@@ -329,8 +336,8 @@ func (p *serviceCatalogPage) teamServiceEditDialog() app.UI {
 		app.P().Class("portal-section__intro").Body(app.Text("Para iniciar, concluir ou cancelar a OS, use a ação correspondente. Assim o histórico, o comprovante e os avisos seguem o fluxo correto.")),
 		dateNotice, formErrorNotice(f.Message),
 		app.Div().Class("portal-budget__actions team-service-edit-actions").Body(
-			app.Button().Class("auth-link").Type("button").Disabled(f.Saving).OnClick(func(ctx app.Context, event app.Event) { event.PreventDefault(); p.teamServiceEdit = nil }).Body(app.Text("Cancelar")),
-			app.Button().Class("auth-submit").Type("button").Disabled(f.Saving).OnClick(p.saveTeamServiceEdit).Body(app.Text("Salvar no Banco")),
+			app.Button().Class("auth-link").Type("button").Disabled(f.Saving).OnClick(closeDialog).Body(app.Text("Cancelar")),
+			app.Button().Class("auth-submit").Type("button").Disabled(f.Saving).OnClick(p.saveTeamServiceEdit).Body(app.Text("Salvar serviço")),
 		),
 	))
 }

@@ -429,24 +429,6 @@ func teamLegacyStatusMessage(profile domain.TechnicianProfile, service, client m
 	})
 }
 
-func teamServiceStatusMessage(profile domain.TechnicianProfile, service, client map[string]any, key string) string {
-	template := domain.ResolveWhatsAppTemplate(profile.WhatsAppMessages, key)
-	name := portalText(client["nome"])
-	if fields := strings.Fields(name); len(fields) > 0 {
-		name = fields[0]
-	}
-	serviceType := portalText(service["descricao"])
-	if serviceType == "" {
-		serviceType = string(supabase.MapSupabaseServiceTypeToLocal(portalText(service["tipo"])))
-	}
-	business := profile.BusinessName
-	if business == "" {
-		business = "Inovar Refrigeração"
-	}
-	values := map[string]string{"cliente": name, "servico": serviceType, "empresa": business}
-	return domain.ApplyWhatsAppPlaceholders(template, values)
-}
-
 func (p *serviceCatalogPage) openTeamSchedule(service map[string]any) app.EventHandler {
 	return func(ctx app.Context, event app.Event) {
 		event.PreventDefault()
@@ -619,7 +601,7 @@ func (p *serviceCatalogPage) saveTeamCallSchedule(ctx app.Context, event app.Eve
 		if client := appointmentClient(p.teamCustomers, clientID); client != nil && portalText(client["whatsapp"]) != "" {
 			message := teamScheduledCallMessage(profile, portalText(client["nome"]), portalText(service["tipo"]), date, hour)
 			waResult, waErr := sendTeamJSONResult(ctx, baseURL+"/api/whatsapp", token, http.MethodPost, map[string]any{
-				"acao": "enviar", "evento": "retorno_agendado", "origem_tipo": "servico", "origem_id": serviceID, "telefone": client["whatsapp"], "texto": message,
+				"acao": "enviar", "evento": "agendamento_criado", "idempotencia": appointmentIdempotencyKey(serviceID, date, hour), "origem_tipo": "servico", "origem_id": serviceID, "telefone": client["whatsapp"], "texto": message,
 			})
 			if p.session == nil || p.session.AccessToken != token {
 				return
@@ -705,11 +687,23 @@ func teamScheduledCallMessage(profile domain.TechnicianProfile, clientName, serv
 		name = parts[0]
 	}
 	serviceType = strings.Replace(serviceType, "_", " ", 1)
-	template := domain.ResolveWhatsAppTemplate(profile.WhatsAppMessages, "chamado_agendado")
+	// W-16: "chamado" e "novo agendamento" são o mesmo evento
+	// (agendamento_criado) e o mesmo template. O template antigo
+	// chamado_agendado foi removido do registro.
+	template := domain.ResolveWhatsAppTemplate(profile.WhatsAppMessages, "agendamento_criado")
 	return domain.ApplyWhatsAppPlaceholders(template, map[string]string{
 		"cliente": name, "servico": serviceType, "data": appointmentDateBR(date), "hora": hour,
 		"empresa": firstNonEmptyBudget(profile.BusinessName, "Inovar Refrigeração"), "app": domain.AppPublicURL,
 	})
+}
+
+// appointmentIdempotencyKey is the dedup key for appointment
+// confirmations (W-16): one key per service + date + hour, so a double
+// click or a retry never enqueues the same confirmation twice. A move
+// to another slot gets a new key; the old reminder is cancelled by the
+// appointment PATCH (W-09).
+func appointmentIdempotencyKey(serviceID, date, hour string) string {
+	return "agendamento:" + serviceID + ":" + date + ":" + hour
 }
 
 func (p *serviceCatalogPage) teamCallScheduleDialog() app.UI {
@@ -977,10 +971,32 @@ func (p *serviceCatalogPage) updateTeamService(ctx app.Context, serviceID string
 	}()
 }
 
+// syncTeamSectionFromURL keeps the team section in sync with the URL
+// fragment (A-12). go-app re-renders on popstate, so pressing Back after a
+// pushState navigation lands here with the older fragment and the view
+// follows it. The focus flag is only set when leaving a real section, so
+// the initial load never steals focus.
+func (p *serviceCatalogPage) syncTeamSectionFromURL() {
+	if !app.IsClient {
+		return
+	}
+	pageURL := app.Window().URL()
+	if pageURL == nil {
+		return
+	}
+	if section := teamSectionFromURLFragment(pageURL.Fragment); section != p.teamActiveSection {
+		if p.teamActiveSection != "" {
+			p.teamFocusSectionOnMount = true
+		}
+		p.teamActiveSection = section
+	}
+}
+
 func (p *serviceCatalogPage) teamOperationsSection() app.UI {
+	p.syncTeamSectionFromURL()
 	view := p.teamActiveSection
 	if view == "qr-code" {
-		return app.Section().ID("team-operations").Class("team-view").Body(p.teamQRCodePanel())
+		return app.Section().ID("team-operations").Class("team-view").TabIndex(-1).Body(p.teamQRCodePanel())
 	}
 	if view == "" {
 		view = "dashboard"
@@ -1004,9 +1020,9 @@ func (p *serviceCatalogPage) teamOperationsSection() app.UI {
 			app.Button().Class("auth-link").Type("button").Disabled(p.teamLoading).OnClick(p.retryTeamData).Body(app.Text("Tentar carregar novamente")),
 		))
 	}
-	if p.teamActionMessage != "" {
-		content = append(content, app.P().Class("portal-section__intro").Body(app.Text(p.teamActionMessage)))
-	}
+	// teamActionMessage is surfaced globally via teamActionToast (role="status")
+	// in the page body; it is no longer rendered as a plain paragraph here
+	// (A-09). Dialogs keep showing it inside via formErrorNotice.
 	if p.teamNewAppointmentNotice != "" {
 		content = append(content, app.P().Class("portal-section__intro").Body(app.Text(p.teamNewAppointmentNotice)))
 	}
@@ -1015,7 +1031,7 @@ func (p *serviceCatalogPage) teamOperationsSection() app.UI {
 	}
 	if view == "services" {
 		content = append(content,
-			app.Div().Class("team-view-heading").Body(app.Div().Body(app.P().Class("catalog__eyebrow").Body(app.Text("SERVIÇOS DE CAMPO")), app.H2().Class("catalog__title").Body(app.Text("Serviços de Climatização & Refrigeração")), app.P().Class("portal-section__intro").Body(app.Text("Serviços padronizados da Inovar para orçamento, agendamento e Ordem de Serviço.")))),
+			app.Div().Class("team-view-heading").Body(app.Div().Body(app.P().Class("catalog__eyebrow").Body(app.Text("SERVIÇOS DE CAMPO")), &teamSectionHeading{page: p, level: 2, className: "catalog__title", text: "Serviços de Climatização & Refrigeração", focusTarget: true}, app.P().Class("portal-section__intro").Body(app.Text("Serviços padronizados da Inovar para orçamento, agendamento e Ordem de Serviço.")))),
 			app.Button().Class("auth-submit team-service-google-connect").Type("button").Disabled(p.teamCalendarBusy).OnClick(p.connectOrSyncGoogleCalendar).Body(app.Text(func() string {
 				if p.teamCalendarBusy {
 					return "Processando Google Agenda..."
@@ -1093,7 +1109,7 @@ func (p *serviceCatalogPage) teamOperationsSection() app.UI {
 			parts = append(parts, app.Button().Class("auth-submit").Type("button").OnClick(p.openTeamCompletion(service)).Body(app.Text("Finalizar serviço")))
 		}
 		if status == "PENDENTE" || status == "AGENDADO" || status == "EM_ANDAMENTO" {
-			parts = append(parts, app.Button().Class("auth-link").Type("button").OnClick(p.requestTeamCancellation(id)).Body(app.Text("Cancelar OS")))
+			parts = append(parts, app.Button().Class("auth-link team-service-cancel-action").Type("button").OnClick(p.requestTeamCancellation(id)).Body(app.Text("Cancelar OS")))
 		}
 		if status == "PENDENTE" || status == "AGENDADO" {
 			label := "Agendar"
@@ -1112,7 +1128,7 @@ func (p *serviceCatalogPage) teamOperationsSection() app.UI {
 	}
 	if view == "calendar" {
 		content = append(content, app.Div().Class("team-agenda__summary").Body(
-			app.P().Class("team-agenda__summary-title").Body(app.Text("Agenda de Atendimentos")),
+			&teamSectionHeading{page: p, level: 2, className: "team-agenda__summary-title", text: "Agenda de Atendimentos", focusTarget: true},
 			app.P().Class("team-agenda__summary-subtitle").Body(app.Text("Alterne datas, conclua ou cancele — de qualquer plataforma")),
 			app.Span().Class("team-agenda__summary-count").Body(app.Text(fmt.Sprintf("%d próximos", len(upcoming)))),
 			app.Button().Class("auth-link team-agenda__google").Type("button").Disabled(p.teamCalendarBusy).OnClick(p.connectOrSyncGoogleCalendar).Body(app.Text(func() string {
@@ -1162,7 +1178,11 @@ func (p *serviceCatalogPage) teamOperationsSection() app.UI {
 	if len(content) == 0 {
 		content = append(content, app.P().Class("portal-section__empty").Body(app.Text("Selecione uma área do painel para começar.")))
 	}
-	return app.Section().ID("team-operations").Class("team-view team-view--"+view).Attr("aria-live", "polite").Body(content...)
+	section := app.Section().ID("team-operations").Class("team-view team-view--"+view).Attr("aria-live", "polite").TabIndex(-1).Body(content...)
+	if p.teamLoading {
+		section.Attr("aria-busy", "true")
+	}
+	return section
 }
 
 func (p *serviceCatalogPage) teamFinancePanel() app.UI {
@@ -1339,7 +1359,7 @@ func (p *serviceCatalogPage) teamFinancePanel() app.UI {
 				return app.Span()
 			}(),
 			app.Button().Class("auth-submit").Type("button").OnClick(p.openTeamCompletion(service)).Body(app.Text("Finalizar")),
-			app.Button().Class("auth-link").Type("button").OnClick(p.requestTeamCancellation(portalText(service["id"]))).Body(app.Text("Cancelar OS")),
+			app.Button().Class("auth-link team-service-cancel-action").Type("button").OnClick(p.requestTeamCancellation(portalText(service["id"]))).Body(app.Text("Cancelar OS")),
 		))
 	}
 	receivableBudgetRows := []app.UI{}
@@ -1389,7 +1409,7 @@ func (p *serviceCatalogPage) teamFinancePanel() app.UI {
 	})).Body(app.Text(pixLabel))
 	pixActions := []app.UI{pixButton}
 	content := []app.UI{
-		app.Div().Class("catalog__heading team-finance__page-heading").Body(app.Div().Body(app.P().Class("catalog__eyebrow").Body(app.Text("FINANCEIRO")), app.H2().Class("catalog__title").Body(app.Text("Financeiro")), app.P().Class("portal-section__intro").Body(app.Text("Tudo que entrou, o que falta receber e o que atrasou"))), app.Div().Class("team-finance__heading-controls").Body(app.Label().Class("auth-field").Body(app.Text("Período"), p.compactMonthPicker(month, &p.teamFinanceMonth)), app.Button().Class("auth-link team-finance__history-toggle").Type("button").OnClick(func(ctx app.Context, event app.Event) {
+		app.Div().Class("catalog__heading team-finance__page-heading").Body(app.Div().Body(app.P().Class("catalog__eyebrow").Body(app.Text("FINANCEIRO")), &teamSectionHeading{page: p, level: 2, className: "catalog__title", text: "Financeiro", focusTarget: true}, app.P().Class("portal-section__intro").Body(app.Text("Tudo que entrou, o que falta receber e o que atrasou"))), app.Div().Class("team-finance__heading-controls").Body(app.Label().Class("auth-field").Body(app.Text("Período"), p.compactMonthPicker(month, &p.teamFinanceMonth)), app.Button().Class("auth-link team-finance__history-toggle").Type("button").OnClick(func(ctx app.Context, event app.Event) {
 			event.PreventDefault()
 			p.teamFinanceAll = !p.teamFinanceAll
 			ctx.Update()
@@ -1516,7 +1536,7 @@ func (p *serviceCatalogPage) teamAgendaCard(item teamAgendaItem) app.UI {
 	parts := []app.UI{app.Div().Class("portal-service__main").Body(lines...)}
 	parts = append(parts,
 		app.Button().Class("auth-link").Type("button").OnClick(p.openTeamServiceEdit(item.Source)).Body(app.Text("Editar serviço")),
-		app.Button().Class("auth-link").Type("button").OnClick(p.askTeamCustomerAction(teamDeleteServiceAction+item.ID)).Body(app.Text("Excluir serviço")),
+		app.Button().Class("auth-link team-service-delete-action").Type("button").OnClick(p.askTeamCustomerAction(teamDeleteServiceAction+item.ID)).Body(app.Text("Excluir serviço")),
 	)
 	if item.Status == "AGENDADO" {
 		parts = append(parts, app.Button().Class("auth-submit").Type("button").OnClick(p.startTeamService(item.ID)).Body(app.Text("Iniciar serviço")))
@@ -1525,7 +1545,7 @@ func (p *serviceCatalogPage) teamAgendaCard(item teamAgendaItem) app.UI {
 		parts = append(parts, app.Button().Class("auth-submit").Type("button").OnClick(p.openTeamCompletion(item.Source)).Body(app.Text("Finalizar")))
 	}
 	if item.Status == "AGENDADO" || item.Status == "EM_ANDAMENTO" {
-		parts = append(parts, app.Button().Class("auth-link").Type("button").OnClick(p.requestTeamCancellation(item.ID)).Body(app.Text("Cancelar OS")))
+		parts = append(parts, app.Button().Class("auth-link team-service-cancel-action").Type("button").OnClick(p.requestTeamCancellation(item.ID)).Body(app.Text("Cancelar OS")))
 	}
 	if item.Status == "AGENDADO" || item.Status == "EM_ANDAMENTO" || item.Status == "CONCLUIDO" {
 		label := "Reagendar"
@@ -1571,6 +1591,7 @@ func (p *serviceCatalogPage) teamDashboardCards() []app.UI {
 		target := dashboardNavigationFor(item.label)
 		card := app.A().Class("team-dashboard-link").Href("#"+target.Anchor).Attr("title", "Abrir "+item.label).OnClick(func(ctx app.Context, event app.Event) {
 			p.teamActiveSection = teamNavigationKey(target.Anchor)
+			p.teamFocusSectionOnMount = true
 			switch target.Section {
 			case "returns":
 				p.teamQueueSection, p.teamQueueFilter, p.teamQueueSearch = teamQueueReturns, target.Filter, ""
@@ -1584,6 +1605,7 @@ func (p *serviceCatalogPage) teamDashboardCards() []app.UI {
 		cards = append(cards, card)
 	}
 	return []app.UI{
+		app.Div().Class("team-view-heading").Body(app.Div().Body(app.P().Class("catalog__eyebrow").Body(app.Text("PAINEL")), &teamSectionHeading{page: p, level: 1, className: "catalog__title", text: "Painel", focusTarget: true}, app.P().Class("portal-section__intro").Body(app.Text("Resumo da operação: clientes, retornos, orçamentos e faturamento.")))),
 		app.Div().ID("team-dashboard-metrics").Class("service-grid team-dashboard-metrics").Body(
 			cards...,
 		),
@@ -1789,7 +1811,7 @@ func (p *serviceCatalogPage) teamCustomerRegistry() app.UI {
 		items = append(items, app.P().Class("portal-section__empty").Body(app.Text("Nenhum cliente encontrado para \""+p.teamCustomerSearch+"\".")))
 	}
 	registry := app.Div().ID("team-customers").Class("team-customer-registry").Body(
-		app.Div().Class("catalog__heading").Body(app.Div().Body(app.P().Class("catalog__eyebrow").Body(app.Text("CADASTRO")), app.H2().Class("catalog__title").Body(app.Text("Clientes e aparelhos"))), app.Span().Class("catalog__count").Body(app.Text(len(filtered)), app.Text(" clientes"))),
+		app.Div().Class("catalog__heading").Body(app.Div().Body(app.P().Class("catalog__eyebrow").Body(app.Text("CADASTRO")), &teamSectionHeading{page: p, level: 2, className: "catalog__title", text: "Clientes e aparelhos", focusTarget: true}), app.Span().Class("catalog__count").Body(app.Text(len(filtered)), app.Text(" clientes"))),
 		app.Div().Class("team-customer-toolbar").Body(
 			app.Label().Class("auth-field team-search-field").Body(app.Text("Buscar cliente ou aparelho"), app.Span().Class("team-search-control").Body(app.Span().Class("team-search-icon").Body(app.Text("⌕")), search)),
 			app.Button().Class("auth-submit").Type("button").OnClick(p.openTeamCustomerForm(nil)).Body(app.Text("＋ Novo Cliente")),

@@ -195,8 +195,10 @@ func (p *serviceCatalogPage) teamServiceDetailDialog() app.UI {
 		}).Body(app.Text("Registrar OS anterior")))
 	}
 	servicePhotos := p.teamServicePhotosPanel()
-	return app.Div().Class("auth-backdrop team-service-detail-backdrop").Body(app.Div().Class("auth-dialog team-service-detail-dialog").Body(
-		app.Div().Class("auth-dialog__heading").Body(app.Div().Body(app.P().Class("catalog__eyebrow").Body(app.Text("INOVAR REFRIGERAÇÃO • COMPROVANTE & GARANTIA")), app.H2().Class("auth-dialog__title").Body(app.Text("Ordem de Serviço #"+id))), app.Button().Class("auth-close").Type("button").OnClick(p.closeTeamServiceDetail).Body(app.Text("Fechar"))),
+	const dialogID = "team-service-detail-dialog"
+	return app.Div().Class("auth-backdrop team-service-detail-backdrop").OnClick(dialogBackdropClick(p.closeTeamServiceDetail)).Body(app.Div().Class("auth-dialog team-service-detail-dialog").ID(dialogID).Role("dialog").Attr("aria-modal", "true").Attr("aria-labelledby", dialogTitleID(dialogID)).TabIndex(-1).OnKeyDown(dialogKeyHandler(dialogID, p.closeTeamServiceDetail)).Body(
+		&dialogFocusAnchor{dialogID: dialogID},
+		app.Div().Class("auth-dialog__heading").Body(app.Div().Body(app.P().Class("catalog__eyebrow").Body(app.Text(brandCompanyUpper+" • COMPROVANTE & GARANTIA")), app.H2().ID(dialogTitleID(dialogID)).Class("auth-dialog__title").Body(app.Text("Ordem de Serviço #"+id))), app.Button().Class("auth-close").Type("button").OnClick(p.closeTeamServiceDetail).Body(app.Text("Fechar"))),
 		app.Div().Class("service-grid").Body(rows...),
 		formErrorNotice(p.teamServiceDeleteNotice),
 		p.teamServiceReceiptEditPanel(service),
@@ -630,7 +632,7 @@ func (p *serviceCatalogPage) loadTeamServicePhotos(ctx app.Context, serviceID st
 		} else if len(localPhotos) > 0 {
 			p.teamServicePhotoNotice = "Sem conexão com o servidor. Exibindo também as fotos salvas neste dispositivo."
 		} else {
-			p.teamServicePhotoNotice = "Não foi possível carregar as fotos da OS."
+			p.teamServicePhotoNotice = "Não foi possível carregar as fotos da OS. Verifique sua conexão e tente novamente."
 		}
 		ctx.Update()
 	}()

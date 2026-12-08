@@ -100,3 +100,27 @@ func TestTeamWhatsAppSettingsShowsPhoneCodeAndCopyAction(t *testing.T) {
 		}
 	}
 }
+
+func TestCalendarTokenRowsFiltersNonObjects(t *testing.T) {
+	rows := calendarTokenRows([]any{
+		map[string]any{"id": "ct_1", "ativo": true},
+		"not-a-token",
+		map[string]any{"id": "ct_2", "ativo": false},
+	})
+	if len(rows) != 2 || rows[0]["id"] != "ct_1" || rows[1]["id"] != "ct_2" {
+		t.Fatalf("calendarTokenRows = %#v", rows)
+	}
+	if len(calendarTokenRows(nil)) != 0 {
+		t.Fatal("nil tokens must give an empty list")
+	}
+}
+
+func TestFormatInboxReceivedAtUsesSaoPaulo(t *testing.T) {
+	// 19:59 UTC is 16:59 in São Paulo (UTC-3, no DST in 2026).
+	if got := formatInboxReceivedAt("2026-12-08T19:59:00Z"); got != "08/12/2026 16:59" {
+		t.Fatalf("formatInboxReceivedAt = %q, want 08/12/2026 16:59", got)
+	}
+	if got := formatInboxReceivedAt("not-a-date"); got != "not-a-date" {
+		t.Fatalf("invalid date must pass through, got %q", got)
+	}
+}

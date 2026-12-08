@@ -1,7 +1,10 @@
 package webapp
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -44,8 +47,12 @@ func (p *serviceCatalogPage) openTeamSettings(ctx app.Context, event app.Event) 
 	// is configured. This prevents a slow status request from exposing dead buttons.
 	p.teamWhatsAppStatus = map[string]any{"configurado": false, "conectado": false}
 	p.teamWhatsAppQR, p.teamWhatsAppPairing, p.teamWhatsAppSaved = "", "", false
+	p.teamInboxLoaded, p.teamInboxNotice = false, ""
+	p.teamCalendarFeedLoaded, p.teamCalendarFeedNotice = false, ""
 	p.teamSettingsOpen = true
 	p.refreshTeamWhatsApp(ctx)
+	p.refreshTeamWhatsAppInbox(ctx)
+	p.refreshTeamCalendarTokens(ctx)
 	p.refreshTeamEmailSettings(ctx)
 	ctx.Update()
 }
@@ -504,6 +511,8 @@ func (p *serviceCatalogPage) teamSettingsDialog() app.UI {
 				app.P().Body(app.Text("Aplicada automaticamente nas Ordens de Serviço e orçamentos.")),
 			),
 			p.teamWhatsAppSettings(),
+			p.teamWhatsAppInbox(),
+			p.teamCalendarFeed(),
 			p.teamMessageCenter(),
 			app.Div().Class("portal-budget__actions").Body(
 				app.Button().Class("auth-link").Type("button").Disabled(p.teamSettingsSaving).OnClick(p.closeTeamSettings).Body(app.Text("Cancelar")),
@@ -598,11 +607,64 @@ func (p *serviceCatalogPage) restoreTeamBackup(ctx app.Context, event app.Event)
 	p.teamEmailBusy, p.teamEmailNotice = true, "Aguardando seleção do arquivo de backup..."
 	ctx.Update()
 	go func() {
-		message, err := selectAndRestoreTeamBackup(ctx, apiBaseURL()+"/api/backup", token)
+		content, err := selectTeamBackupFile()
 		if p.session == nil || p.session.AccessToken != token {
 			return
 		}
 		p.teamEmailBusy = false
+		if err != nil {
+			p.teamEmailNotice = err.Error()
+		} else {
+			// A-17: nothing is uploaded until the user confirms in the
+			// app's own dialog; the native confirm() is gone.
+			p.teamBackupPending = content
+			p.teamEmailNotice = "Arquivo de backup selecionado. Confirme a restauração."
+		}
+		ctx.Update()
+	}()
+}
+
+// teamBackupRestoreDialog asks for confirmation before an already-selected
+// backup is uploaded (A-17). It follows the accessible dialog pattern
+// (role, aria-modal, labelledby, initial focus, Esc, backdrop click).
+func (p *serviceCatalogPage) teamBackupRestoreDialog() app.UI {
+	const dialogID = "team-backup-restore-dialog"
+	closeDialog := p.cancelTeamBackupRestore
+	return app.Div().Class("auth-backdrop").OnClick(dialogBackdropClick(closeDialog)).Body(app.Div().Class("auth-dialog team-confirm-dialog").ID(dialogID).Role("dialog").Attr("aria-modal", "true").Attr("aria-labelledby", dialogTitleID(dialogID)).TabIndex(-1).OnKeyDown(dialogKeyHandler(dialogID, closeDialog)).Body(
+		&dialogFocusAnchor{dialogID: dialogID},
+		app.H2().ID(dialogTitleID(dialogID)).Class("auth-dialog__title").Body(app.Text("Restaurar backup")),
+		app.P().Class("auth-dialog__intro team-confirm-dialog__message").Body(app.Text("Restaurar este backup? Os registros com o mesmo ID serão atualizados; os demais serão adicionados. Nenhum registro será excluído.")),
+		app.Div().Class("portal-budget__actions team-confirm-dialog__actions").Body(
+			app.Button().Class("auth-link").Type("button").Disabled(p.teamBackupRestoreBusy).OnClick(p.cancelTeamBackupRestore).Body(app.Text("Cancelar")),
+			app.Button().Class("auth-submit").Type("button").Disabled(p.teamBackupRestoreBusy).OnClick(p.confirmTeamBackupRestore).Body(app.Text("Sim, restaurar")),
+		),
+	))
+}
+
+func (p *serviceCatalogPage) cancelTeamBackupRestore(ctx app.Context, event app.Event) {
+	event.PreventDefault()
+	if p.teamBackupPending == "" && !p.teamBackupRestoreBusy {
+		return
+	}
+	p.teamBackupPending, p.teamBackupRestoreBusy = "", false
+	p.teamEmailNotice = "Restauração cancelada."
+	ctx.Update()
+}
+
+func (p *serviceCatalogPage) confirmTeamBackupRestore(ctx app.Context, event app.Event) {
+	event.PreventDefault()
+	if p.session == nil || p.teamBackupPending == "" || p.teamBackupRestoreBusy {
+		return
+	}
+	token, content := p.session.AccessToken, p.teamBackupPending
+	p.teamBackupRestoreBusy = true
+	ctx.Update()
+	go func() {
+		message, err := uploadTeamBackupContent(apiBaseURL()+"/api/backup", token, content)
+		if p.session == nil || p.session.AccessToken != token {
+			return
+		}
+		p.teamBackupPending, p.teamBackupRestoreBusy = "", false
 		if err != nil {
 			p.teamEmailNotice = err.Error()
 		} else {
@@ -748,5 +810,381 @@ func whatsappStateLabel(state string) string {
 		return "Confirmação de chave de acesso necessária"
 	default:
 		return ""
+	}
+}
+
+// teamWhatsAppInbox renders the inbound-message inbox (Fase 3, W-08).
+// Messages arrive through the /api/whatsapp/webhook endpoint (the Go
+// service re-emits message.received) and are listed here, newest first.
+// A reply goes through the existing manual send (/api/whatsapp). Until
+// the whatsapp_received_messages table exists, the list shows the
+// migration notice instead of inventing an empty inbox.
+func (p *serviceCatalogPage) teamWhatsAppInbox() app.UI {
+	content := []app.UI{
+		app.H3().Class("team-section__heading-title").Body(app.Text("Mensagens recebidas")),
+		app.P().Class("portal-section__intro").Body(app.Text("Respostas de clientes que chegaram pelo WhatsApp. Toque em Atualizar para recarregar; responda direto daqui.")),
+		app.Div().Class("portal-budget__actions").Body(
+			app.Button().Class("auth-link").Type("button").Disabled(p.teamInboxBusy).OnClick(func(ctx app.Context, event app.Event) { event.PreventDefault(); p.refreshTeamWhatsAppInbox(ctx) }).Body(app.Text(func() string {
+				if p.teamInboxBusy {
+					return "Carregando..."
+				}
+				return "Atualizar"
+			}())),
+		),
+	}
+	if p.teamInboxNotice != "" {
+		content = append(content, app.P().Class("portal-section__intro").Body(app.Text(p.teamInboxNotice)))
+	}
+	if !p.teamInboxLoaded {
+		content = append(content, app.P().Class("portal-section__intro").Body(app.Text("A caixa de entrada ainda não foi carregada.")))
+	} else if len(p.teamInboxMessages) == 0 {
+		content = append(content, app.P().Class("portal-section__intro").Body(app.Text("Nenhuma mensagem recebida ainda.")))
+	} else {
+		for _, message := range p.teamInboxMessages {
+			content = append(content, p.teamWhatsAppInboxRow(message))
+		}
+	}
+	return app.Div().Class("team-settings-whatsapp").Body(content...)
+}
+
+func (p *serviceCatalogPage) teamWhatsAppInboxRow(message map[string]any) app.UI {
+	sender := portalText(message["push_name"])
+	phone := portalText(message["sender_phone"])
+	if sender == "" {
+		sender = phone
+	}
+	title := sender
+	if phone != "" && sender != phone {
+		title += " (" + phone + ")"
+	}
+	row := []app.UI{
+		app.Div().Class("team-settings-whatsapp__heading").Body(app.Strong().Body(app.Text(title)), app.Span().Body(app.Text(formatInboxReceivedAt(portalText(message["received_at"]))))),
+	}
+	if media := portalText(message["media_type"]); media != "" {
+		row = append(row, app.P().Class("portal-section__intro").Body(app.Text("Mídia recebida: "+media)))
+	}
+	if text := portalText(message["text"]); text != "" {
+		row = append(row, app.P().Body(app.Text(text)))
+	}
+	id := portalText(message["id"])
+	if p.teamInboxReplyID == id && id != "" {
+		row = append(row,
+			app.Label().Class("team-messages__label").Body(app.Text("Sua resposta:"), app.Textarea().Rows(3).Text(p.teamInboxReplyText).OnChange(p.ValueTo(&p.teamInboxReplyText))),
+			app.Div().Class("portal-budget__actions").Body(
+				app.Button().Class("auth-link").Type("button").OnClick(func(ctx app.Context, event app.Event) {
+					event.PreventDefault()
+					p.teamInboxReplyID, p.teamInboxReplyText = "", ""
+				}).Body(app.Text("Cancelar")),
+				app.Button().Class("auth-submit").Type("button").Disabled(p.teamInboxReplyBusy).OnClick(p.sendTeamInboxReply(phone)).Body(app.Text(func() string {
+					if p.teamInboxReplyBusy {
+						return "Enviando..."
+					}
+					return "Enviar resposta"
+				}())),
+			),
+		)
+	} else if phone != "" {
+		row = append(row, app.Button().Class("auth-link").Type("button").OnClick(func(ctx app.Context, event app.Event) {
+			event.PreventDefault()
+			p.teamInboxReplyID, p.teamInboxReplyText = id, ""
+			ctx.Update()
+		}).Body(app.Text("Responder")))
+	}
+	return app.Div().Class("team-settings-whatsapp__inbox-row").Body(row...)
+}
+
+func formatInboxReceivedAt(value string) string {
+	parsed, err := time.Parse(time.RFC3339Nano, value)
+	if err != nil {
+		return value
+	}
+	return parsed.In(domain.SaoPauloLocation()).Format("02/01/2006 15:04")
+}
+
+func (p *serviceCatalogPage) refreshTeamWhatsAppInbox(ctx app.Context) {
+	if p.session == nil || p.teamInboxBusy {
+		return
+	}
+	token := p.session.AccessToken
+	p.teamInboxBusy = true
+	go func() {
+		messages, err := fetchTeamJSONList(ctx, apiBaseURL()+"/api/whatsapp/recebidas", token)
+		if p.session == nil || p.session.AccessToken != token {
+			return
+		}
+		p.teamInboxBusy = false
+		if err != nil {
+			p.teamInboxNotice = err.Error()
+		} else {
+			p.teamInboxMessages = messages
+			p.teamInboxLoaded = true
+			p.teamInboxNotice = ""
+		}
+		ctx.Update()
+	}()
+}
+
+func (p *serviceCatalogPage) sendTeamInboxReply(phone string) app.EventHandler {
+	return func(ctx app.Context, event app.Event) {
+		event.PreventDefault()
+		if p.session == nil || p.teamInboxReplyBusy || strings.TrimSpace(p.teamInboxReplyText) == "" {
+			return
+		}
+		token := p.session.AccessToken
+		text := strings.TrimSpace(p.teamInboxReplyText)
+		p.teamInboxReplyBusy = true
+		go func() {
+			_, err := sendTeamJSONResult(ctx, apiBaseURL()+"/api/whatsapp", token, http.MethodPost, map[string]any{
+				"acao": "enviar", "evento": "mensagem_equipe", "telefone": phone, "texto": text,
+			})
+			if p.session == nil || p.session.AccessToken != token {
+				return
+			}
+			p.teamInboxReplyBusy = false
+			if err != nil {
+				p.teamInboxNotice = "Não foi possível enviar a resposta: " + err.Error()
+			} else {
+				p.teamInboxReplyID, p.teamInboxReplyText = "", ""
+				p.teamInboxNotice = "Resposta registrada na fila do WhatsApp."
+			}
+			ctx.Update()
+		}()
+	}
+}
+
+func fetchTeamJSONMap(ctx context.Context, endpoint, token string) (map[string]any, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		var problem map[string]any
+		if json.Unmarshal(body, &problem) == nil {
+			if message, ok := problem["error"].(string); ok && strings.TrimSpace(message) != "" {
+				return nil, fmt.Errorf("%s", strings.TrimSpace(message))
+			}
+		}
+		return nil, fmt.Errorf("a API respondeu com status %d", response.StatusCode)
+	}
+	var result map[string]any
+	if err := json.Unmarshal(body, &result); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func fetchTeamJSONList(ctx context.Context, endpoint, token string) ([]map[string]any, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		var problem map[string]any
+		if json.Unmarshal(body, &problem) == nil {
+			if message, ok := problem["error"].(string); ok && strings.TrimSpace(message) != "" {
+				return nil, fmt.Errorf("%s", strings.TrimSpace(message))
+			}
+		}
+		return nil, fmt.Errorf("a API respondeu com status %d", response.StatusCode)
+	}
+	var rows []map[string]any
+	if err := json.Unmarshal(body, &rows); err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// teamCalendarFeed renders the calendar-subscription links (Fase 3,
+// W-10). The feed itself already worked through the API; there was no
+// button or screen to generate/copy the link. Generating a new link
+// revokes the previous one immediately, so the button reads "Gerar novo
+// link" when an active token already exists.
+func (p *serviceCatalogPage) teamCalendarFeed() app.UI {
+	content := []app.UI{
+		app.H3().Class("team-section__heading-title").Body(app.Text("Link do calendário")),
+		app.P().Class("portal-section__intro").Body(app.Text("Assine seus agendamentos no Google Agenda, Apple ou Outlook. O link é pessoal e expira; gerar um novo revoga o anterior na hora.")),
+	}
+	if p.teamCalendarFeedNotice != "" {
+		content = append(content, app.P().Class("portal-section__intro").Body(app.Text(p.teamCalendarFeedNotice)))
+	}
+	hasActive := false
+	for _, token := range p.teamCalendarFeedTokens {
+		if active, _ := token["ativo"].(bool); active {
+			hasActive = true
+			break
+		}
+	}
+	content = append(content, app.Div().Class("portal-budget__actions").Body(
+		app.Button().Class("auth-submit").Type("button").Disabled(p.teamCalendarFeedBusy).OnClick(p.generateTeamCalendarToken).Body(app.Text(func() string {
+			if p.teamCalendarFeedBusy {
+				return "Gerando..."
+			}
+			if hasActive {
+				return "Gerar novo link (revoga o atual)"
+			}
+			return "Gerar link do calendário"
+		}())),
+		app.Button().Class("auth-link").Type("button").Disabled(p.teamCalendarFeedBusy).OnClick(func(ctx app.Context, event app.Event) { event.PreventDefault(); p.refreshTeamCalendarTokens(ctx) }).Body(app.Text("Atualizar")),
+	))
+	if !p.teamCalendarFeedLoaded {
+		content = append(content, app.P().Class("portal-section__intro").Body(app.Text("Os links ainda não foram carregados.")))
+	} else if len(p.teamCalendarFeedTokens) == 0 {
+		content = append(content, app.P().Class("portal-section__intro").Body(app.Text("Nenhum link gerado ainda.")))
+	} else {
+		for _, token := range p.teamCalendarFeedTokens {
+			content = append(content, p.teamCalendarTokenRow(token))
+		}
+	}
+	return app.Div().Class("team-settings-whatsapp").Body(content...)
+}
+
+func (p *serviceCatalogPage) teamCalendarTokenRow(token map[string]any) app.UI {
+	id := portalText(token["id"])
+	label := portalText(token["rotulo"])
+	if label == "" {
+		label = id
+	}
+	active, _ := token["ativo"].(bool)
+	revoked, _ := token["revogado"].(bool)
+	status := "Ativo"
+	if revoked {
+		status = "Revogado"
+	} else if !active {
+		status = "Expirado"
+	}
+	expires := formatInboxReceivedAt(portalText(token["expira_em"]))
+	row := []app.UI{
+		app.Div().Class("team-settings-whatsapp__heading").Body(app.Strong().Body(app.Text(label)), app.Span().Body(app.Text(status+" · expira em "+expires))),
+	}
+	if active {
+		if value := portalText(token["token"]); value != "" {
+			link := apiBaseURL() + "/api/calendario-ics?token=" + value
+			row = append(row,
+				app.P().Class("portal-section__intro").Body(app.Text("Cole este link no seu aplicativo de calendário como assinatura ICS.")),
+				app.Div().Class("portal-budget__actions").Body(
+					app.Button().Class("auth-link").Type("button").OnClick(copyTextToClipboardNotice(link, func(ctx app.Context, copied bool) {
+						if copied {
+							p.teamCalendarFeedNotice = "Link do calendário copiado."
+						} else {
+							p.teamCalendarFeedNotice = "Não foi possível copiar o link. Copie-o manualmente da tela de links."
+						}
+						ctx.Update()
+					})).Body(app.Text("Copiar link")),
+					app.Button().Class("auth-link").Type("button").Disabled(p.teamCalendarFeedBusy).OnClick(p.revokeTeamCalendarToken(id)).Body(app.Text("Revogar")),
+				),
+			)
+		}
+	}
+	return app.Div().Class("team-settings-whatsapp__inbox-row").Body(row...)
+}
+
+func (p *serviceCatalogPage) refreshTeamCalendarTokens(ctx app.Context) {
+	if p.session == nil || p.teamCalendarFeedBusy {
+		return
+	}
+	token := p.session.AccessToken
+	p.teamCalendarFeedBusy = true
+	go func() {
+		result, err := fetchTeamJSONMap(ctx, apiBaseURL()+"/api/calendario-ics/token", token)
+		if p.session == nil || p.session.AccessToken != token {
+			return
+		}
+		p.teamCalendarFeedBusy = false
+		if err != nil {
+			p.teamCalendarFeedNotice = err.Error()
+		} else {
+			p.teamCalendarFeedTokens = calendarTokenRows(result["tokens"])
+			p.teamCalendarFeedLoaded = true
+			p.teamCalendarFeedNotice = ""
+		}
+		ctx.Update()
+	}()
+}
+
+func calendarTokenRows(value any) []map[string]any {
+	rows, _ := value.([]any)
+	out := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		if token, ok := row.(map[string]any); ok {
+			out = append(out, token)
+		}
+	}
+	return out
+}
+
+func (p *serviceCatalogPage) generateTeamCalendarToken(ctx app.Context, event app.Event) {
+	event.PreventDefault()
+	if p.session == nil || p.teamCalendarFeedBusy {
+		return
+	}
+	token := p.session.AccessToken
+	action := "gerar"
+	for _, existing := range p.teamCalendarFeedTokens {
+		if active, _ := existing["ativo"].(bool); active {
+			action = "rotacionar"
+			break
+		}
+	}
+	p.teamCalendarFeedBusy = true
+	go func() {
+		result, err := sendTeamJSONResult(ctx, apiBaseURL()+"/api/calendario-ics/token", token, http.MethodPost, map[string]any{"acao": action})
+		if p.session == nil || p.session.AccessToken != token {
+			return
+		}
+		p.teamCalendarFeedBusy = false
+		if err != nil {
+			p.teamCalendarFeedNotice = "Não foi possível gerar o link do calendário: " + err.Error()
+		} else {
+			p.teamCalendarFeedTokens = calendarTokenRows(result["tokens"])
+			p.teamCalendarFeedLoaded = true
+			p.teamCalendarFeedNotice = "Link do calendário gerado. O link anterior, se havia, foi revogado."
+		}
+		ctx.Update()
+	}()
+}
+
+func (p *serviceCatalogPage) revokeTeamCalendarToken(id string) app.EventHandler {
+	return func(ctx app.Context, event app.Event) {
+		event.PreventDefault()
+		if p.session == nil || p.teamCalendarFeedBusy || id == "" {
+			return
+		}
+		token := p.session.AccessToken
+		p.teamCalendarFeedBusy = true
+		go func() {
+			result, err := sendTeamJSONResult(ctx, apiBaseURL()+"/api/calendario-ics/token", token, http.MethodPost, map[string]any{"acao": "revogar", "id": id})
+			if p.session == nil || p.session.AccessToken != token {
+				return
+			}
+			p.teamCalendarFeedBusy = false
+			if err != nil {
+				p.teamCalendarFeedNotice = "Não foi possível revogar o link: " + err.Error()
+			} else {
+				p.teamCalendarFeedTokens = calendarTokenRows(result["tokens"])
+				p.teamCalendarFeedLoaded = true
+				p.teamCalendarFeedNotice = "Link do calendário revogado."
+			}
+			ctx.Update()
+		}()
 	}
 }

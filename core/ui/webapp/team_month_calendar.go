@@ -273,7 +273,7 @@ func (p *serviceCatalogPage) teamWeeklyCalendar(items []teamAgendaItem) app.UI {
 			app.Strong().Body(app.Text(start.Format("02/01")+" – "+end.Format("02/01/2006"))),
 			app.Button().Class("auth-link").Type("button").OnClick(p.shiftTeamAgendaWeek(1)).Body(app.Text("Próxima semana ›")),
 		),
-		app.Div().Class("team-calendar__week").Body(columns...),
+		app.Div().Class("team-calendar__week").TabIndex(0).Role("region").Attr("aria-label", "Semana da agenda — role para ver os demais dias").Body(columns...),
 		app.P().Class("team-calendar__hint").Body(app.Text("Selecione um atendimento para abrir a edição da OS.")),
 	)
 }
