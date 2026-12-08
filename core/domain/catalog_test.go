@@ -81,7 +81,7 @@ func TestExtractReferencePriceUsesFirstNumber(t *testing.T) {
 }
 
 func TestFixedCatalogCopyMatchesReactSourceContract(t *testing.T) {
-	source, err := os.ReadFile(filepath.Join("..", "..", "src", "services", "catalogo.ts"))
+	source, err := os.ReadFile(filepath.Join("testdata", "react-catalogo.ts"))
 	if err != nil {
 		t.Fatalf("read React catalog source: %v", err)
 	}

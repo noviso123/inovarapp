@@ -42,6 +42,6 @@ func BuildServiceCompletion(serviceType, payment string, checklist any, laborPri
 		strconv.FormatFloat(laborPrice, 'f', -1, 64), strconv.FormatFloat(partsPrice, 'f', -1, 64))
 	return ServiceCompletion{
 		Date: date, ReturnDate: returnDate, WarrantyDays: warrantyDays,
-		Total: laborPrice + partsPrice, ChecklistJSON: string(checklistBytes), Observations: observations,
+		Total: RoundToCents(laborPrice + partsPrice), ChecklistJSON: string(checklistBytes), Observations: observations,
 	}, nil
 }

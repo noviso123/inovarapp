@@ -265,6 +265,7 @@ type BudgetEstimate struct {
 	CancelledAt          *string      `json:"canceladoEm,omitempty"`
 	Notes                string       `json:"notes,omitempty"`
 	Signature            *string      `json:"assinatura,omitempty"`
+	SignaturePath        *string      `json:"assinaturaPath,omitempty"`
 	SignedAt             *string      `json:"assinaturaEm,omitempty"`
 	Paid                 *bool        `json:"pago,omitempty"`
 	PaidAt               *string      `json:"pagoEm,omitempty"`
