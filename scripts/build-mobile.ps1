@@ -26,7 +26,7 @@ try {
   go run ./cmd/web/export -out mobile/www
   if ($LASTEXITCODE -ne 0) { throw 'Falha ao exportar a interface Go para o WebView móvel.' }
   $contactsBridgeOutput = Join-Path $workspace 'mobile/www/native-contacts.js'
-  & (Join-Path $workspace 'node_modules/.bin/esbuild.cmd') (Join-Path $workspace 'src/platform/nativeContactsBridge.ts') --bundle --format=esm "--outfile=$contactsBridgeOutput"
+  & (Join-Path $workspace 'node_modules/.bin/esbuild.cmd') (Join-Path $workspace 'scripts/native-contacts-bridge.ts') --bundle --format=esm "--outfile=$contactsBridgeOutput"
   if ($LASTEXITCODE -ne 0) { throw 'Falha ao compilar a ponte nativa de contatos.' }
   node (Join-Path $PSScriptRoot 'inject-mobile-contacts-bridge.mjs') (Join-Path $workspace 'mobile/www/index.html')
   if ($LASTEXITCODE -ne 0) { throw 'Falha ao ligar a ponte nativa de contatos ao app exportado.' }

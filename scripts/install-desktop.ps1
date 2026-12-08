@@ -1,19 +1,17 @@
 $ErrorActionPreference = 'Stop'
 $package = Split-Path -Parent $PSCommandPath
 $source = Join-Path $package 'InovarApp.exe'
-$publicEnvironment = Join-Path $package '.env.local'
 if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
   throw 'InovarApp.exe não está junto do instalador.'
 }
-if (-not (Test-Path -LiteralPath $publicEnvironment -PathType Leaf)) {
-  throw 'Configuração pública do Supabase não está junto do instalador.'
-}
+# A configuração pública (SUPABASE_URL e SUPABASE_ANON_KEY) já vai embutida no
+# executável via -ldflags; nenhum arquivo .env.local acompanha o pacote nem é
+# copiado para a instalação.
 
 $installDir = Join-Path $env:LOCALAPPDATA 'Programs\InovarApp'
 New-Item -ItemType Directory -Force -Path $installDir | Out-Null
 $installedExe = Join-Path $installDir 'InovarApp.exe'
 Copy-Item -LiteralPath $source -Destination $installedExe -Force
-Copy-Item -LiteralPath $publicEnvironment -Destination (Join-Path $installDir '.env.local') -Force
 
 $protocol = 'HKCU:\Software\Classes\inovarapp-desktop'
 New-Item -Path $protocol -Force | Out-Null

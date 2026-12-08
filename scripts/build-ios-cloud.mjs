@@ -20,7 +20,7 @@ function run(command, args) {
 }
 run('npm', ['run', 'build']);
 run('go', ['run', './cmd/web/export', '-out', 'mobile/www']);
-run('npx', ['esbuild', 'src/platform/nativeContactsBridge.ts', '--bundle', '--format=esm', '--outfile=mobile/www/native-contacts.js']);
+run('npx', ['esbuild', 'scripts/native-contacts-bridge.ts', '--bundle', '--format=esm', '--outfile=mobile/www/native-contacts.js']);
 run('node', ['scripts/inject-mobile-contacts-bridge.mjs', 'mobile/www/index.html']);
 run('npx', ['cap', 'sync', 'ios']);
 await mkdir('build/ios', { recursive: true });
