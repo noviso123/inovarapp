@@ -3,13 +3,25 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#071124">
+  <meta name="theme-color" content="#0B2D4E">
   <meta name="description" content="Acesse o InovarApp na Web ou instale como PWA no Android e no iPhone/iPad.">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Instalar e baixar | InovarApp">
+  <meta property="og:description" content="Acesse o InovarApp na Web ou instale como PWA no Android e no iPhone/iPad.">
+  <meta property="og:url" content="https://inovarapp.vercel.app/downloads/">
+  <meta property="og:image" content="https://inovarapp.vercel.app/web/og-image.png">
+  <meta property="og:site_name" content="Inovar Refrigeração">
+  <meta property="og:locale" content="pt_BR">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Instalar e baixar | InovarApp">
+  <meta name="twitter:description" content="Acesse o InovarApp na Web ou instale como PWA no Android e no iPhone/iPad.">
+  <meta name="twitter:image" content="https://inovarapp.vercel.app/web/og-image.png">
+  <link rel="canonical" href="https://inovarapp.vercel.app/downloads/">
   <title>Instalar e baixar | InovarApp</title>
   <style>
     :root { color-scheme: light; font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #18263b; background: #f3f6fa; }
     * { box-sizing: border-box; }
-    body { min-width: 320px; min-height: 100vh; margin: 0; background: radial-gradient(ellipse at 50% -20%, #1f4d73 0, #071124 52rem); }
+    body { min-width: 320px; min-height: 100vh; margin: 0; background: radial-gradient(ellipse at 50% -20%, #1f4d73 0, #0B2D4E 52rem); }
     a { color: #174a78; }
     .shell { width: min(100% - 32px, 1040px); margin: 0 auto; padding: 22px 0 42px; }
     .top { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 8px 4px 22px; color: #fff; }
@@ -94,13 +106,13 @@
 
         <article class="card">
           <div class="card-top"><div class="icon" aria-hidden="true">⌕</div><div><h2>iPhone e iPad</h2><span class="status pending">PWA disponível · App Store pendente</span></div></div>
-          <p>Instale a versão PWA pelo Safari. O aplicativo iOS nativo ainda precisa ser compilado e assinado com uma conta Apple Developer.</p>
+          <p>Instale a versão PWA pelo Safari. O aplicativo iOS nativo compila sem assinatura no CI a cada push na main, mas esse arquivo não é instalável: para instalar é preciso assinar com uma conta Apple Developer e distribuir via App Store ou TestFlight.</p>
           <a class="action" href="#ios-pwa">Ver instalação no iPhone/iPad</a>
-          <details class="details"><summary>O que falta para disponibilizar</summary><ol><li>Compilar em macOS com Xcode.</li><li>Assinar com a conta Apple Developer, configurar push e testar em dispositivo.</li><li>Enviar à App Store ou TestFlight e publicar aqui o link oficial.</li></ol></details>
+          <details class="details"><summary>O que falta para disponibilizar</summary><ol><li>Assinar com a conta Apple Developer, configurar push e testar em dispositivo (a compilação sem assinatura já roda no CI).</li><li>Enviar à App Store ou TestFlight e publicar aqui o link oficial.</li></ol></details>
         </article>
       </div>
 
-      <p class="note"><strong>iPhone e iPad:</strong> a instalação PWA pelo Safari está disponível. Um IPA nativo requer compilação em macOS com Xcode, assinatura Apple e distribuição pela App Store ou TestFlight.</p>
+      <p class="note"><strong>iPhone e iPad:</strong> a instalação PWA pelo Safari está disponível. Um IPA nativo requer assinatura Apple e distribuição pela App Store ou TestFlight (a compilação sem assinatura já roda no CI, mas não gera arquivo instalável).</p>
       <p class="note"><strong>Sobre segurança:</strong> não instale APK de depuração como versão de produção. O InovarApp nunca pede a senha da sua conta Google ou WhatsApp nesta página.</p>
     </section>
     <footer class="foot">Atualização de 08/12/2026 · Inovar Refrigeração · <a href="/downloads/release.json">Versões e arquivos</a> · <a href="/downloads/SHA256SUMS.txt">Verificar arquivos</a> · <a href="/">Voltar ao InovarApp</a></footer>
