@@ -489,6 +489,7 @@ func registerAPIHandlers(mux *http.ServeMux) {
 		}
 		client.ServeCalendarFeed(w, r)
 	})
+	mux.Handle("/api/calendario-ics/token", httpapi.CalendarFeedTokensHandler{Supabase: accountsClient})
 
 }
 

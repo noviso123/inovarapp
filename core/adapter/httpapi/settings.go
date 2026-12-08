@@ -22,7 +22,10 @@ var technicianSettingKeys = []string{
 	"defaultReturnMonths", "defaultWarrantyDays", "defaultPrice", "assinatura",
 	"email_api_key", "email_from", "email_gmail_user", "email_gmail_pass", "email_google_account", "email_google_refresh_token",
 	"tiposServicosCustom", "mensagensWhats", "lembrete_intervalo_dias",
-	"tiposFixosRemovidos", "tiposFixosEditados", "calendario_token",
+	"tiposFixosRemovidos", "tiposFixosEditados",
+	// P1-2: the calendar feed no longer uses the single calendario_token and
+	// the per-user calendario_tokens list is managed only through the
+	// dedicated /api/calendario-ics/token endpoint, never through settings.
 }
 
 type SettingsHandler struct {
@@ -104,7 +107,7 @@ func (h SettingsHandler) get(w http.ResponseWriter, r *http.Request, caller supa
 			return
 		}
 	}
-	visible := maskTechnicianSettings(config, caller.Role == domain.RoleCustomer)
+	visible := maskTechnicianSettings(config)
 	removeLegacyWhatsAppSettings(visible)
 	if caller.Role == domain.RoleCustomer {
 		visible = customerVisibleSettings(visible)
@@ -158,6 +161,10 @@ func (h SettingsHandler) save(w http.ResponseWriter, r *http.Request) {
 		current[key] = value
 	}
 	removeLegacyWhatsAppSettings(current)
+	// P1-2: drop the dead single calendar token the first time settings are
+	// saved. The feed ignores it; per-user tokens live in calendario_tokens
+	// and are managed only by /api/calendario-ics/token.
+	delete(current, "calendario_token")
 	if rawEmpty(current["email_api_key"]) && h.EmailAPIKey != "" {
 		current["email_api_key"] = rawJSON(h.EmailAPIKey)
 	}
@@ -168,7 +175,7 @@ func (h SettingsHandler) save(w http.ResponseWriter, r *http.Request) {
 		writeSettingsJSON(w, http.StatusInternalServerError, settingsResponse{Error: "Não foi possível salvar as configurações."})
 		return
 	}
-	writeSettingsJSON(w, http.StatusOK, settingsResponse{OK: true, Config: maskTechnicianSettings(current, false)})
+	writeSettingsJSON(w, http.StatusOK, settingsResponse{OK: true, Config: maskTechnicianSettings(current)})
 }
 
 func (h SettingsHandler) loadSettings(ctx context.Context) (map[string]json.RawMessage, error) {
@@ -245,7 +252,7 @@ func defaultTechnicianSettings() map[string]json.RawMessage {
 		"assinatura":    "/inovar-brand/INOVAR_SIGNATURE_GABRIEL.png",
 		"email_api_key": "", "email_from": "", "email_gmail_user": "", "email_gmail_pass": "", "email_google_account": "", "email_google_refresh_token": "",
 		"tiposServicosCustom": []any{}, "mensagensWhats": map[string]string{}, "lembrete_intervalo_dias": 7,
-		"tiposFixosRemovidos": []any{}, "tiposFixosEditados": []any{}, "calendario_token": "",
+		"tiposFixosRemovidos": []any{}, "tiposFixosEditados": []any{},
 	}
 	config := make(map[string]json.RawMessage, len(defaults))
 	for key, value := range defaults {
@@ -254,7 +261,7 @@ func defaultTechnicianSettings() map[string]json.RawMessage {
 	return config
 }
 
-func maskTechnicianSettings(config map[string]json.RawMessage, hideCalendarToken bool) map[string]json.RawMessage {
+func maskTechnicianSettings(config map[string]json.RawMessage) map[string]json.RawMessage {
 	masked := make(map[string]json.RawMessage, len(config))
 	for key, value := range config {
 		masked[key] = append(json.RawMessage(nil), value...)
@@ -266,9 +273,11 @@ func maskTechnicianSettings(config map[string]json.RawMessage, hideCalendarToken
 			masked[key] = rawJSON("")
 		}
 	}
-	if hideCalendarToken {
-		delete(masked, "calendario_token")
-	}
+	// P1-2: calendar tokens never leave through settings. The legacy single
+	// token is dead, and the per-user list is served only by the dedicated
+	// /api/calendario-ics/token endpoint to its owner.
+	delete(masked, "calendario_token")
+	delete(masked, "calendario_tokens")
 	return masked
 }
 
@@ -322,4 +331,3 @@ func writeSettingsJSON(w http.ResponseWriter, status int, response settingsRespo
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(response)
 }
-

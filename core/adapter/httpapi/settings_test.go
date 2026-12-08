@@ -44,7 +44,7 @@ func TestSettingsGetMasksCredentialsAndHidesCalendarTokenFromCustomers(t *testin
 }
 
 func TestSettingsPostRemovesLegacyWhatsAppCredentialsAndMergesCustomTypes(t *testing.T) {
-	stored := `{"name":"Antigo","whatsapp_proprio_url":"https://evolution.example","whatsapp_proprio_token":"evolution-secret","email_api_key":"mail-secret","email_gmail_pass":"gmail-secret","calendario_token":"calendar-secret","tiposServicosCustom":[{"nome":"Antigo","preco":10}]}`
+	stored := `{"name":"Antigo","whatsapp_proprio_url":"https://evolution.example","whatsapp_proprio_token":"evolution-secret","email_api_key":"mail-secret","email_gmail_pass":"gmail-secret","calendario_token":"calendar-secret","calendario_tokens":[{"id":"ct-a","user_id":"user-a","token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","criado_em":"2026-12-01T00:00:00Z","expira_em":"2027-06-01T00:00:00Z"}],"tiposServicosCustom":[{"nome":"Antigo","preco":10}]}`
 	var saved map[string]json.RawMessage
 	server := settingsTestServer(t, `TECNICO`, stored, &saved)
 	defer server.Close()
@@ -65,8 +65,13 @@ func TestSettingsPostRemovesLegacyWhatsAppCredentialsAndMergesCustomTypes(t *tes
 			t.Errorf("legacy WhatsApp setting %q persisted: %s", key, marshalSettings(saved))
 		}
 	}
-	if string(saved["calendario_token"]) != `"calendar-secret"` {
-		t.Fatalf("calendar credential was not preserved: %s", marshalSettings(saved))
+	// P1-2: the dead single calendar token is dropped on save, and the
+	// per-user token list is never touched by the generic settings save.
+	if _, exists := saved["calendario_token"]; exists {
+		t.Fatalf("legacy calendar token was preserved: %s", marshalSettings(saved))
+	}
+	if string(saved["calendario_tokens"]) != `[{"id":"ct-a","user_id":"user-a","token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","criado_em":"2026-12-01T00:00:00Z","expira_em":"2027-06-01T00:00:00Z"}]` {
+		t.Fatalf("per-user calendar tokens were altered by the settings save: %s", marshalSettings(saved))
 	}
 	var custom []map[string]any
 	if err := json.Unmarshal(saved["tiposServicosCustom"], &custom); err != nil || len(custom) != 1 || custom[0]["nome"] != "Novo" {

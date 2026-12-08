@@ -10,6 +10,25 @@ import (
 	"time"
 )
 
+const (
+	calendarFeedTokenA       = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	calendarFeedTokenB       = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	calendarFeedTokenExpired = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+	calendarFeedTokenRevoked = "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr"
+)
+
+func calendarFeedTestConfig() string {
+	return `{
+		"calendario_token":"feed-secret",
+		"calendario_tokens":[
+			{"id":"ct-a","user_id":"user-a","rotulo":"Ana","token":"` + calendarFeedTokenA + `","criado_em":"2026-12-01T00:00:00Z","expira_em":"2999-06-01T00:00:00Z","revogado":false},
+			{"id":"ct-b","user_id":"user-b","rotulo":"Beto","token":"` + calendarFeedTokenB + `","criado_em":"2026-12-01T00:00:00Z","expira_em":"2999-06-01T00:00:00Z","revogado":false},
+			{"id":"ct-expired","user_id":"user-a","rotulo":"Antigo","token":"` + calendarFeedTokenExpired + `","criado_em":"2020-01-01T00:00:00Z","expira_em":"2020-06-01T00:00:00Z","revogado":false},
+			{"id":"ct-revoked","user_id":"user-a","rotulo":"Vazado","token":"` + calendarFeedTokenRevoked + `","criado_em":"2026-12-01T00:00:00Z","expira_em":"2999-06-01T00:00:00Z","revogado":true,"revogado_em":"2026-12-02T00:00:00Z"}
+		]
+	}`
+}
+
 func TestCalendarFeedICSLoadsOnlyAfterTokenValidation(t *testing.T) {
 	var serviceQuerySeen bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -18,7 +37,7 @@ func TestCalendarFeedICSLoadsOnlyAfterTokenValidation(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case calendarFeedConfigPath:
-			_, _ = io.WriteString(w, `{"calendario_token":"feed-secret"}`)
+			_, _ = io.WriteString(w, calendarFeedTestConfig())
 		case "/rest/v1/services":
 			serviceQuerySeen = true
 			if got := r.URL.Query().Get("status"); got != `in.("AGENDADO","EM_ANDAMENTO")` {
@@ -27,11 +46,17 @@ func TestCalendarFeedICSLoadsOnlyAfterTokenValidation(t *testing.T) {
 			if got := r.URL.Query().Get("limit"); got != "500" {
 				t.Errorf("limit = %q", got)
 			}
+			if got := r.URL.Query().Get("select"); strings.Contains(got, "valor") || strings.Contains(got, "observacoes") {
+				t.Errorf("services select still fetches sensitive fields: %q", got)
+			}
 			_, _ = io.WriteString(w, `[
 {"id":"svc-1","tipo":"LIMPEZA","descricao":"Limpeza; técnica, básica\nsegunda linha","status":"AGENDADO","data_agendamento":"2026-10-03","hora_agendamento":"09:30","valor":210,"cliente_id":"cli-1"},
 {"id":"svc-no-date","tipo":"OUTRO","status":"AGENDADO","data_agendamento":"","cliente_id":"cli-404"}
 ]`)
 		case "/rest/v1/customers":
+			if got := r.URL.Query().Get("select"); got != "id,nome" {
+				t.Errorf("customers select = %q, want only id,nome", got)
+			}
 			_, _ = io.WriteString(w, `[{"id":"cli-1","nome":"João, Jr.","endereco":"Rua A; 10","bairro":"Centro","cidade":"Vitória","whatsapp":"27999990000"}]`)
 		default:
 			t.Errorf("unexpected Supabase path: %s", r.URL.String())
@@ -41,15 +66,24 @@ func TestCalendarFeedICSLoadsOnlyAfterTokenValidation(t *testing.T) {
 	defer server.Close()
 	client := testClient(t, server.URL, "public-anon", "service-secret")
 
-	if _, err := client.CalendarFeedICS(context.Background(), "wrong-secret", time.Now()); err != ErrCalendarFeedNotFound {
-		t.Fatalf("wrong token error = %v", err)
+	// Invalid, legacy, expired, and revoked tokens are all rejected before
+	// any service row is read.
+	for name, token := range map[string]string{
+		"wrong":   "wrong-secret",
+		"legacy":  "feed-secret",
+		"expired": calendarFeedTokenExpired,
+		"revoked": calendarFeedTokenRevoked,
+	} {
+		if _, err := client.CalendarFeedICS(context.Background(), token, time.Now()); err != ErrCalendarFeedNotFound {
+			t.Fatalf("%s token error = %v", name, err)
+		}
 	}
 	if serviceQuerySeen {
 		t.Fatal("service rows were queried before feed token validation")
 	}
 
 	generatedAt := time.Date(2026, 10, 3, 13, 0, 0, 0, time.FixedZone("BRT", -3*60*60))
-	ics, err := client.CalendarFeedICS(context.Background(), "feed-secret", generatedAt)
+	ics, err := client.CalendarFeedICS(context.Background(), calendarFeedTokenA, generatedAt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,21 +92,31 @@ func TestCalendarFeedICSLoadsOnlyAfterTokenValidation(t *testing.T) {
 		"DTSTART:20261003T123000Z",
 		"DTEND:20261003T143000Z",
 		"SUMMARY:Limpeza\\; técnica\\, básica\\nsegunda linha — João\\, Jr.",
-		"DESCRIPTION:Serviço Inovar Refrigeração (AGENDADO). Valor: R$ 210.00. Contato: 27999990000",
-		"LOCATION:Rua A\\; 10\\, Centro\\, Vitória",
+		"DESCRIPTION:Serviço Inovar Refrigeração (AGENDADO).",
 	} {
 		if !strings.Contains(ics, want) {
 			t.Errorf("feed missing %q in:\n%s", want, ics)
 		}
 	}
+	// Minimum necessary fields only: no address, no WhatsApp, no value.
+	for _, forbidden := range []string{"Rua A", "Centro", "Vitória", "27999990000", "210", "Valor:", "Contato:"} {
+		if strings.Contains(ics, forbidden) {
+			t.Errorf("feed leaked %q in:\n%s", forbidden, ics)
+		}
+	}
 	if strings.Contains(ics, "svc-no-date") {
 		t.Fatal("service without a scheduled date was included")
+	}
+
+	// A different user's token is valid too: subscriptions do not cross.
+	if _, err := client.CalendarFeedICS(context.Background(), calendarFeedTokenB, generatedAt); err != nil {
+		t.Fatalf("second user token error = %v", err)
 	}
 }
 
 func TestServeCalendarFeedPreservesMethodAndNotFoundResponses(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(w, `{"calendario_token":"feed-secret"}`)
+		_, _ = io.WriteString(w, calendarFeedTestConfig())
 	}))
 	defer server.Close()
 	client := testClient(t, server.URL, "public-anon", "service-secret")
@@ -90,5 +134,11 @@ func TestServeCalendarFeedPreservesMethodAndNotFoundResponses(t *testing.T) {
 	}
 	if notFoundRecorder.Header().Get("Cache-Control") != "no-store, max-age=0" {
 		t.Fatalf("cache policy = %q", notFoundRecorder.Header().Get("Cache-Control"))
+	}
+
+	legacyRecorder := httptest.NewRecorder()
+	client.ServeCalendarFeed(legacyRecorder, httptest.NewRequest(http.MethodGet, "/api/calendario-ics?token=feed-secret", nil))
+	if legacyRecorder.Code != http.StatusNotFound {
+		t.Fatalf("legacy single token response = %d %s", legacyRecorder.Code, legacyRecorder.Body.String())
 	}
 }
