@@ -126,25 +126,26 @@ func TestCompactMonthPickerOptionCountAndOrder(t *testing.T) {
 	if got := strings.Count(compact, "<option"); got != count {
 		t.Errorf("month picker should offer %d options (%d-%d), got %d", count, first, last, got)
 	}
-	// Most recent month first, oldest last.
-	newest := fmt.Sprintf(`value="%04d-12"`, last)
+	// A-26: chronological order — oldest month first, newest last, so
+	// keyboard and screen-reader users meet the months in time order.
 	oldest := fmt.Sprintf(`value="%04d-01"`, first)
-	newestAt := strings.Index(compact, newest)
+	newest := fmt.Sprintf(`value="%04d-12"`, last)
 	oldestAt := strings.Index(compact, oldest)
-	if newestAt < 0 {
-		t.Errorf("month picker missing newest option %s", newest)
-	}
+	newestAt := strings.Index(compact, newest)
 	if oldestAt < 0 {
 		t.Errorf("month picker missing oldest option %s", oldest)
 	}
-	if newestAt >= 0 && oldestAt >= 0 && newestAt > oldestAt {
-		t.Errorf("month picker should list newest (%s) before oldest (%s)", newest, oldest)
+	if newestAt < 0 {
+		t.Errorf("month picker missing newest option %s", newest)
 	}
-	if !strings.Contains(compact, fmt.Sprintf("Dez/%d", last)) {
-		t.Errorf("month picker first label should be Dez / %d", last)
+	if oldestAt >= 0 && newestAt >= 0 && oldestAt > newestAt {
+		t.Errorf("month picker should list oldest (%s) before newest (%s)", oldest, newest)
 	}
 	if !strings.Contains(compact, fmt.Sprintf("Jan/%d", first)) {
-		t.Errorf("month picker last label should be Jan / %d", first)
+		t.Errorf("month picker first label should be Jan / %d", first)
+	}
+	if !strings.Contains(compact, fmt.Sprintf("Dez/%d", last)) {
+		t.Errorf("month picker last label should be Dez / %d", last)
 	}
 }
 
@@ -213,10 +214,12 @@ func TestBudgetsPanelUsesCompactMonthPicker(t *testing.T) {
 	}
 }
 
-// The two served copies of the stylesheet must stay identical (the 08/10
-// fixes landed as paired commits, one per copy) and their month rules must
-// target the select that actually exists — input[type="month"] no longer
-// exists anywhere in the repo, so rules for it are dead.
+// A fonte do stylesheet é static/web/inovar.css; web/inovar.css é a saída
+// do build (O-13: minificada com esbuild) e por isso pode divergir da
+// fonte — mas só como minificação: mesmo conteúdo, menor, sem regras
+// mortas. As regras do month picker precisam mirar o select que existe
+// de fato — input[type="month"] não existe mais em lugar nenhum do repo,
+// então regras para ele estão mortas.
 func TestMonthPickerCSSRulesTargetTheRealSelect(t *testing.T) {
 	paths := []string{"static/web/inovar.css", "../../../web/inovar.css"}
 	contents := make([]string, len(paths))
@@ -228,7 +231,15 @@ func TestMonthPickerCSSRulesTargetTheRealSelect(t *testing.T) {
 		contents[i] = string(raw)
 	}
 	if contents[0] != contents[1] {
-		t.Errorf("the two inovar.css copies diverged; keep web/inovar.css and core/ui/webapp/static/web/inovar.css identical")
+		// Divergência legítima só como minificação do build (O-13):
+		// a cópia de web/ precisa ser menor, começar com ":root{" e
+		// manter as mesmas regras do month picker.
+		if !strings.HasPrefix(strings.TrimSpace(contents[1]), ":root{") {
+			t.Errorf("web/inovar.css diverged from the source but is not the minified build output (want :root{ prefix)")
+		}
+		if len(contents[1]) >= len(contents[0]) {
+			t.Errorf("web/inovar.css diverged but is not smaller than the source (%d vs %d bytes)", len(contents[1]), len(contents[0]))
+		}
 	}
 	for i, css := range contents {
 		if !strings.Contains(css, "select.team-month-picker") {

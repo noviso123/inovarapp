@@ -44,3 +44,43 @@ func TestResendSenderPreservesUTF8AndUsesServerCredential(t *testing.T) {
 		t.Fatalf("id=%q error=%v", id, err)
 	}
 }
+
+type stubSender struct{ called *bool }
+
+func (s stubSender) Send(context.Context, Config, Message) (string, error) {
+	*s.called = true
+	return "stub-id", nil
+}
+
+// TestConfiguredSenderPrefersResendOverSMTP trava a O-19: o Resend é um
+// canal vivo da cadeia de fallback — com EMAIL_API_KEY + EMAIL_FROM ele é
+// usado; sem eles, cai para o SMTP; com refresh token, o OAuth vence.
+func TestConfiguredSenderPrefersResendOverSMTP(t *testing.T) {
+	message := Message{To: "cliente@example.com", Subject: "Aviso", HTML: "<p>oi</p>"}
+	resendCalled, smtpCalled, googleCalled := false, false, false
+	sender := ConfiguredSender{
+		Resend: stubSender{called: &resendCalled},
+		SMTP:   stubSender{called: &smtpCalled},
+		Google: stubSender{called: &googleCalled},
+	}
+	if _, err := sender.Send(context.Background(), Config{APIKey: "k", From: "a@b.c"}, message); err != nil {
+		t.Fatal(err)
+	}
+	if !resendCalled || smtpCalled || googleCalled {
+		t.Fatalf("resend=%v smtp=%v google=%v, want resend only", resendCalled, smtpCalled, googleCalled)
+	}
+	resendCalled, smtpCalled, googleCalled = false, false, false
+	if _, err := sender.Send(context.Background(), Config{Username: "u", Password: "p"}, message); err != nil {
+		t.Fatal(err)
+	}
+	if resendCalled || !smtpCalled || googleCalled {
+		t.Fatalf("resend=%v smtp=%v google=%v, want SMTP only", resendCalled, smtpCalled, googleCalled)
+	}
+	resendCalled, smtpCalled, googleCalled = false, false, false
+	if _, err := sender.Send(context.Background(), Config{GoogleRefreshToken: "rt", APIKey: "k", From: "a@b.c"}, message); err != nil {
+		t.Fatal(err)
+	}
+	if resendCalled || smtpCalled || !googleCalled {
+		t.Fatalf("resend=%v smtp=%v google=%v, want Google OAuth only", resendCalled, smtpCalled, googleCalled)
+	}
+}

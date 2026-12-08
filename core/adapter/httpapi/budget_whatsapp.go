@@ -29,6 +29,11 @@ type budgetWhatsAppRequest struct {
 
 var budgetWhatsAppSafePath = regexp.MustCompile(`[^A-Za-z0-9_-]+`)
 
+// budgetSignedURLTTLSeconds is the lifetime of a budget PDF link sent by
+// WhatsApp: 7 days, a short-lived proposal link (F-23). The service-order
+// link keeps 30 days — see serviceOrderSignedURLTTLSeconds.
+const budgetSignedURLTTLSeconds = 7 * 24 * 60 * 60
+
 func (h BudgetWhatsAppHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeResourceJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "Método não permitido"})
@@ -68,7 +73,7 @@ func (h BudgetWhatsAppHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	profile := budgetHandler.loadBudgetPDFProfile(r.Context())
-	output, err := pdf.BuildBudgetPDF(budget, profile)
+	output, err := pdf.BuildBudgetPDF(budget, profile, budgetHandler.resolveBudgetSignature(r.Context(), budget))
 	if err != nil {
 		writeResourceJSON(w, http.StatusInternalServerError, map[string]string{"error": "Não foi possível gerar o PDF da proposta"})
 		return
@@ -82,7 +87,11 @@ func (h BudgetWhatsAppHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		writeResourceJSON(w, http.StatusBadGateway, map[string]string{"error": "Não foi possível armazenar o PDF da proposta"})
 		return
 	}
-	signedURL, err := h.Supabase.CreatePrivateSignedURL(r.Context(), path, 7*24*60*60)
+	// F-23: the budget link is a short-lived proposal link (7 days); the
+	// service-order link is a receipt/warranty document the customer keeps
+	// (30 days). The difference is deliberate — see
+	// serviceOrderSignedURLTTLSeconds for the other side.
+	signedURL, err := h.Supabase.CreatePrivateSignedURL(r.Context(), path, budgetSignedURLTTLSeconds)
 	if err != nil {
 		writeResourceJSON(w, http.StatusBadGateway, map[string]string{"error": "Não foi possível criar o link privado da proposta"})
 		return
@@ -92,7 +101,7 @@ func (h BudgetWhatsAppHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	fileName := "PROPOSTA_" + name + ".pdf"
 	expires := budgetQueueExpiry(budget.ValidUntil)
 	if err := whatsappqueue.Enqueue(r.Context(), h.Supabase, whatsappqueue.EnqueueInput{
-		IdempotencyKey: "orcamento-pdf:" + budget.ID + ":" + time.Now().UTC().Format("200601021504"),
+		IdempotencyKey: "orcamento-pdf:" + budget.ID + ":" + uuid.NewString(),
 		EventType:      "orcamento_gerado", RecipientPhone: budget.ClientPhone, MessageText: message,
 		DocumentStoragePath: path, DocumentName: fileName, ExpiresAt: &expires,
 		SourceEntityType: "orcamento", SourceEntityID: budget.ID,

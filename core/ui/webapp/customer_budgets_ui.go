@@ -72,15 +72,48 @@ func (p *serviceCatalogPage) customerBudgetsSection() app.UI {
 		if conditions := portalText(budget["condicoes"]); conditions != "" {
 			lines = append(lines, app.P().Class("portal-service__date").Body(app.Text("Pagamento: "+conditions)))
 		}
+		actions := []app.UI{
+			app.Button().Class("auth-link").Type("button").Disabled(p.portalPDFBusy).OnClick(p.downloadPortalBudgetPDF(budget)).Body(app.Text("Baixar PDF")),
+		}
 		if status == "ENVIADO" || status == "RASCUNHO" {
-			lines = append(lines, app.Div().Class("portal-budget__actions").Body(
+			actions = append([]app.UI{
 				app.Button().Class("auth-submit").Type("button").OnClick(p.openBudgetApproval(budget)).Body(app.Text("Aprovar e Assinar")),
 				app.Button().Class("auth-link").Type("button").OnClick(p.openBudgetDecline(budget)).Body(app.Text("Recusar")),
-			))
+			}, actions...)
 		}
+		lines = append(lines, app.Div().Class("portal-budget__actions").Body(actions...))
 		content = append(content, app.Article().Class("portal-service portal-budget").Body(lines...))
 	}
 	return app.Div().Class("portal-budget-list").Body(content...)
+}
+
+// downloadPortalBudgetPDF baixa o PDF da própria proposta (F-07: o backend
+// já permite o download ao dono; o portal não tinha o botão). Usa o mesmo
+// bridge do time, com o token do cliente.
+func (p *serviceCatalogPage) downloadPortalBudgetPDF(budget map[string]any) app.EventHandler {
+	budgetID := portalText(budget["id"])
+	return func(ctx app.Context, event app.Event) {
+		event.PreventDefault()
+		if p.portalPDFBusy || p.session == nil || budgetID == "" {
+			return
+		}
+		p.portalPDFBusy, p.portalPDFNotice = true, "Gerando PDF da proposta..."
+		endpoint, token := apiBaseURL()+"/api/orcamento-pdf", p.session.AccessToken
+		go func() {
+			err := requestBudgetPDF(ctx, endpoint, token, budgetID)
+			if p.session == nil || p.session.AccessToken != token {
+				return
+			}
+			p.portalPDFBusy = false
+			if err != nil {
+				p.portalPDFNotice = "Não foi possível baixar o PDF. Verifique a conexão e tente novamente."
+			} else {
+				p.portalPDFNotice = "A proposta foi baixada em PDF."
+			}
+			ctx.Update()
+		}()
+		ctx.Update()
+	}
 }
 
 func decodeBudgetMetadata(raw string) map[string]any {
@@ -236,7 +269,7 @@ func (p *serviceCatalogPage) budgetApprovalDialog() app.UI {
 		app.Div().Class("auth-dialog__heading").Body(app.Div().Body(app.H3().Class("auth-dialog__title").Body(app.Text("Aprovar Proposta #"+portalText(budget["numero"]))), app.P().Class("auth-dialog__intro").Body(app.Text("Confirme os dados e assine para aprovar."))), app.Button().Class("auth-close").Type("button").OnClick(p.closeBudgetDialogs).Body(app.Text("Fechar"))),
 		app.Div().Class("auth-form").Body(
 			app.Div().Class("portal-budget__summary").Body(app.Div().Body(app.Span().Body(app.Text("Valor total: ")), app.Strong().Body(app.Text(portalLegacyBudgetMoney(budget["valor_total"])))), budgetPaymentSummary(budget)),
-			app.Label().Class("auth-field").Body(app.Text("Assinatura Digital do Cliente"), app.Canvas().ID("budget-signature-canvas").Class("budget-signature-canvas").Attr("width", 640).Attr("height", 180)),
+			app.Label().Class("auth-field").Body(app.Text("Assinatura desenhada do cliente"), app.Canvas().ID("budget-signature-canvas").Class("budget-signature-canvas").Attr("width", 640).Attr("height", 180)),
 			app.Button().Class("auth-link").Type("button").OnClick(func(ctx app.Context, event app.Event) {
 				event.PreventDefault()
 				clearBudgetSignatureCanvas()
@@ -305,7 +338,7 @@ func (p *serviceCatalogPage) respondBudget(action string, budget map[string]any)
 						_ = json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&failure)
 						p.budgetFeedback = portalText(failure["error"])
 						if p.budgetFeedback == "" {
-							p.budgetFeedback = "Não foi possível responder ao orçamento."
+							p.budgetFeedback = "Não foi possível responder ao orçamento. Verifique sua conexão e tente novamente."
 						}
 						err = io.ErrUnexpectedEOF
 					} else {

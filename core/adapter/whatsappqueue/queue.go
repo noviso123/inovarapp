@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,6 +22,84 @@ import (
 const tablePath = "/rest/v1/whatsapp_message_queue"
 
 var ErrNotConfigured = errors.New("fila WhatsApp não configurada no Supabase")
+
+// MaxAttempts bounds retries: after this many attempts a failing message
+// is expired instead of retried forever. With the exponential retryDelay
+// (1, 2, 4, 8, 15, 15, 15, 15 min) 8 attempts span about 75 minutes.
+// The expiry is enforced through the finish RPC: a failure recorded with
+// no retry time expires the row whenever expires_at is set — and W-06
+// makes expires_at mandatory, so every row now has one.
+const MaxAttempts = 8
+
+// DefaultExpiresAfter is the expiry applied when the caller does not set
+// one (manual sends, budget responses, OS receipts, welcome messages):
+// a queued message that cannot be delivered within 24h of its scheduled
+// time is stale and must never be sent days later after a reconnect.
+const DefaultExpiresAfter = 24 * time.Hour
+
+// StuckQueueAfter is the age after which a still-pending message means
+// the queue is stuck (W-12): either the session is down (the drain
+// reports WaitingForConnection) or the drain itself is not running.
+// Both cases surface as a visible alert in the cron response and in the
+// queue panel, never as a silent backlog.
+const StuckQueueAfter = 30 * time.Minute
+
+// QueueLiveness summarizes the pending backlog from already-loaded
+// messages: the age of the oldest pending message (in whole minutes),
+// how many pending messages are older than StuckQueueAfter, and whether
+// the queue counts as stuck. Pure function, unit-tested (W-12).
+func QueueLiveness(messages []Message, now time.Time) map[string]any {
+	oldestMinutes := 0
+	stale := 0
+	for _, message := range messages {
+		if message.Status != "pendente" || message.ScheduledAt.IsZero() {
+			continue
+		}
+		age := int(now.Sub(message.ScheduledAt).Minutes())
+		if age < 0 {
+			age = 0
+		}
+		if oldestMinutes == 0 || age > oldestMinutes {
+			oldestMinutes = age
+		}
+		if message.ScheduledAt.Add(StuckQueueAfter).Before(now) {
+			stale++
+		}
+	}
+	return map[string]any{
+		"pendenteMaisAntigoMinutos": oldestMinutes,
+		"pendentesAntigos":          stale,
+		"travada":                   stale > 0,
+	}
+}
+
+// OldestPending returns the scheduled time of the oldest still-pending
+// message, or the zero time when the queue has no pending message. A
+// query failure is returned so the caller can skip the liveness check
+// without masking the drain result.
+func OldestPending(ctx context.Context, db *supabase.Client) (time.Time, error) {
+	if db == nil || db.RequireServiceRole() != nil {
+		return time.Time{}, ErrNotConfigured
+	}
+	query := url.Values{
+		"select": {"scheduled_at"}, "status": {"eq.pendente"},
+		"order": {"scheduled_at.asc"}, "limit": {"1"},
+	}
+	result, err := db.ServiceRequest(ctx, tablePath+"?"+query.Encode(), supabase.RequestOptions{Method: http.MethodGet})
+	if err != nil {
+		return time.Time{}, err
+	}
+	if result.StatusCode < 200 || result.StatusCode >= 300 {
+		return time.Time{}, fmt.Errorf("não foi possível consultar a fila (HTTP %d)", result.StatusCode)
+	}
+	var rows []struct {
+		ScheduledAt time.Time `json:"scheduled_at"`
+	}
+	if err := json.Unmarshal(result.Body, &rows); err != nil || len(rows) == 0 {
+		return time.Time{}, err
+	}
+	return rows[0].ScheduledAt, nil
+}
 
 type Message struct {
 	ID                  string         `json:"id"`
@@ -83,6 +162,14 @@ func Enqueue(ctx context.Context, db *supabase.Client, input EnqueueInput) error
 	if scheduled.IsZero() {
 		scheduled = time.Now().UTC()
 	}
+	// W-06: expires_at obrigatório. Quem não define ganha 24h a partir
+	// do agendamento; quem define mantém o seu (lembretes com hora
+	// certa, validade do orçamento, senha temporária).
+	expires := input.ExpiresAt
+	if expires == nil {
+		defaultExpires := scheduled.Add(DefaultExpiresAfter)
+		expires = &defaultExpires
+	}
 	metadata := input.Metadata
 	if metadata == nil {
 		metadata = map[string]any{}
@@ -97,7 +184,7 @@ func Enqueue(ctx context.Context, db *supabase.Client, input EnqueueInput) error
 		"document_name":         optionalString(input.DocumentName),
 		"scheduled_at":          scheduled.UTC().Format(time.RFC3339Nano),
 		"next_attempt_at":       scheduled.UTC().Format(time.RFC3339Nano),
-		"expires_at":            input.ExpiresAt,
+		"expires_at":            expires,
 		"status":                "pendente",
 		"sensitive":             input.Sensitive,
 		"source_entity_type":    optionalString(input.SourceEntityType),
@@ -199,7 +286,16 @@ type ProcessResult struct {
 
 // ProcessDue claims messages atomically via a PostgreSQL RPC. A lease allows a
 // later cron run to recover work if a serverless invocation is interrupted.
-func ProcessDue(ctx context.Context, db *supabase.Client, sender whatsapp.Sender, config whatsapp.Config, now time.Time, limit int) (ProcessResult, error) {
+//
+// Transport rules: a sender that implements whatsapp.BatchSender (the
+// serverless whatsmeow sender) is connected ONCE per drain, and only after
+// the claim proves the queue is non-empty — never one connection per
+// message and never a connection for an empty queue. If that connect fails
+// (or the minimum interval has not elapsed), the result reports
+// WaitingForConnection and the claimed rows stay leased until the lease
+// expires, when a later drain reclaims them. Legacy HTTP senders keep the
+// previous behavior: the provider is probed before claiming.
+func ProcessDue(ctx context.Context, db *supabase.Client, sender whatsapp.MessageSender, config whatsapp.Config, now time.Time, limit int) (ProcessResult, error) {
 	if db == nil || db.RequireServiceRole() != nil {
 		return ProcessResult{}, ErrNotConfigured
 	}
@@ -212,8 +308,11 @@ func ProcessDue(ctx context.Context, db *supabase.Client, sender whatsapp.Sender
 	if err := expireDue(ctx, db, now); err != nil {
 		return ProcessResult{}, err
 	}
-	if !configured(config) || !providerConnected(ctx, config) {
-		return ProcessResult{WaitingForConnection: true}, nil
+	direct, isDirect := sender.(whatsapp.BatchSender)
+	if !isDirect {
+		if !configured(config) || !providerConnected(ctx, config) {
+			return ProcessResult{WaitingForConnection: true}, nil
+		}
 	}
 	result, err := db.ServiceRequest(ctx, "/rest/v1/rpc/claim_whatsapp_message_queue", supabase.RequestOptions{
 		Method: http.MethodPost,
@@ -233,6 +332,13 @@ func ProcessDue(ctx context.Context, db *supabase.Client, sender whatsapp.Sender
 	if len(messages) == 0 {
 		return processed, nil
 	}
+	if isDirect {
+		// Only now — with messages actually claimed — open the session.
+		if err := direct.Connect(ctx); err != nil {
+			return ProcessResult{Claimed: len(messages), WaitingForConnection: true}, nil
+		}
+		defer direct.Disconnect()
+	}
 	for _, message := range messages {
 		if message.Status != "processando" {
 			continue
@@ -244,10 +350,43 @@ func ProcessDue(ctx context.Context, db *supabase.Client, sender whatsapp.Sender
 			processed.Expired++
 			continue
 		}
+		if message.ExpiresAt == nil {
+			// W-15: linhas antigas não têm expires_at (o default de
+			// 24h do W-06 só vale para as novas). Sem ele, uma mensagem
+			// genérica com data (retorno_agendado, mensagem_equipe)
+			// podia ser enviada dias depois de uma reconexão. A
+			// expiração é derivada da data do evento nos metadados
+			// (+2h de tolerância) ou, sem ela, de scheduled_at +24h.
+			if expiry, ok := derivedExpiry(message); ok && !expiry.After(now) {
+				if err := expireClaimedMessage(ctx, db, message, "mensagem expirou antes do envio (prazo do evento encerrado)"); err != nil {
+					return processed, err
+				}
+				processed.Expired++
+				continue
+			}
+		}
 		attemptAt := now.UTC()
 		valid, deliveryError := validateReminder(ctx, db, message)
 		if deliveryError == nil && !valid {
-			processed.Skipped++
+			// W-14: o caminho !valid registrava a tentativa. Sem
+			// recordAttempt a linha ficava sem histórico de tentativa:
+			// quando a validação falha por motivo transitório (o RPC
+			// não finalizou a linha) ela voltava a pendente sem
+			// registro; quando o RPC já a finalizou (cancelado/
+			// expirado) o finish devolve "stale" e só a contamos.
+			retryAt := now.UTC().Add(retryDelay(message.AttemptCount))
+			status, err := recordAttempt(ctx, db, message, "falha", "lembrete desatualizado: manutenção, cadastro ou agendamento alterado", attemptAt, time.Now().UTC(), retryAt)
+			if err != nil {
+				return processed, err
+			}
+			switch status {
+			case "pendente":
+				processed.Retried++
+			case "expirado":
+				processed.Expired++
+			default:
+				processed.Skipped++
+			}
 			continue
 		}
 		if deliveryError == nil {
@@ -266,6 +405,14 @@ func ProcessDue(ctx context.Context, db *supabase.Client, sender whatsapp.Sender
 		}
 		failure := safeError(deliveryError)
 		retryAt := now.UTC().Add(retryDelay(message.AttemptCount))
+		if message.AttemptCount >= MaxAttempts {
+			// W-06: teto de tentativas. Sem horário de nova tentativa o
+			// RPC finaliza a linha como expirada (expires_at agora é
+			// sempre definido no Enqueue), em vez de re-enfileirar para
+			// sempre. Linhas antigas sem expires_at seguem o caminho
+			// antigo até expirarem por outro motivo.
+			retryAt = time.Time{}
+		}
 		status, err := recordAttempt(ctx, db, message, "falha", failure, attemptAt, time.Now().UTC(), retryAt)
 		if err != nil {
 			return processed, err
@@ -299,7 +446,7 @@ func validateReminder(ctx context.Context, db *supabase.Client, message Message)
 	return valid, nil
 }
 
-func sendMessage(ctx context.Context, db *supabase.Client, sender whatsapp.Sender, config whatsapp.Config, message Message) error {
+func sendMessage(ctx context.Context, db *supabase.Client, sender whatsapp.MessageSender, config whatsapp.Config, message Message) error {
 	text := message.MessageText
 	if message.DocumentStoragePath != "" {
 		signedURL, err := db.CreatePrivateSignedURL(ctx, message.DocumentStoragePath, 30*24*60*60)
@@ -393,6 +540,56 @@ func optionalTime(value time.Time) any {
 		return nil
 	}
 	return value.UTC()
+}
+
+// derivedExpiry computes the expiry of a queued message that has no
+// expires_at (legacy rows). Appointment messages expire 2h after the
+// scheduled time; anything else expires 24h after it was scheduled.
+func derivedExpiry(message Message) (time.Time, bool) {
+	if message.Metadata != nil {
+		if date, ok := message.Metadata["data_agendamento"].(string); ok && strings.TrimSpace(date) != "" {
+			location, err := time.LoadLocation("America/Sao_Paulo")
+			if err != nil {
+				location = time.UTC
+			}
+			day, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(date)[:min(10, len(strings.TrimSpace(date)))], location)
+			if err == nil {
+				hour, minute := 23, 59
+				if clock, ok := message.Metadata["hora_agendamento"].(string); ok && len(strings.TrimSpace(clock)) >= 5 {
+					clock = strings.TrimSpace(clock)
+					if h, err := strconv.Atoi(clock[:2]); err == nil {
+						hour = h
+					}
+					if m, err := strconv.Atoi(clock[3:5]); err == nil {
+						minute = m
+					}
+				}
+				return time.Date(day.Year(), day.Month(), day.Day(), hour, minute, 0, 0, location).Add(2 * time.Hour).UTC(), true
+			}
+		}
+	}
+	if !message.ScheduledAt.IsZero() {
+		return message.ScheduledAt.Add(24 * time.Hour), true
+	}
+	return time.Time{}, false
+}
+
+// expireClaimedMessage expires a claimed row directly. The finish RPC
+// cannot do it: without expires_at it would send the row back to
+// "pendente" instead of expiring it.
+func expireClaimedMessage(ctx context.Context, db *supabase.Client, message Message, reason string) error {
+	query := url.Values{"id": {"eq." + message.ID}, "status": {"eq.processando"}}
+	result, err := db.ServiceRequest(ctx, tablePath+"?"+query.Encode(), supabase.RequestOptions{
+		Method: http.MethodPatch,
+		Body:   map[string]any{"status": "expirado", "message_text": "", "last_error": reason, "updated_at": time.Now().UTC()},
+	})
+	if err != nil {
+		return err
+	}
+	if result.StatusCode < 200 || result.StatusCode >= 300 {
+		return fmt.Errorf("não foi possível expirar a mensagem vencida (status %d)", result.StatusCode)
+	}
+	return nil
 }
 
 func retryDelay(attempt int) time.Duration {

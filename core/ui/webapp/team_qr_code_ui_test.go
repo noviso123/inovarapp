@@ -24,6 +24,22 @@ import (
 // Um commit único por correção (sem pares de mesma mensagem a 2 segundos)
 // é o padrão adotado a partir daqui.
 
+// A-21: the QR image alt names the WhatsApp number it encodes, so a
+// screen reader user knows which number the code opens.
+func TestTeamQRCodeAltIncludesPhoneNumber(t *testing.T) {
+	if got := teamQRCodeAlt("(27) 99999-9999"); got != "QR Code do WhatsApp da Inovar Refrigeração: (27) 99999-9999" {
+		t.Errorf("QR alt with phone = %q", got)
+	}
+	if got := teamQRCodeAlt(""); got != "QR Code de alta resolução da Inovar Refrigeração" {
+		t.Errorf("QR alt without phone = %q", got)
+	}
+	p := &serviceCatalogPage{caller: &supabase.Caller{Role: domain.RoleAdmin}, teamQRCodePhone: "(27) 99999-9999", teamQRCodePNG: "data:image/png;base64,AAA"}
+	markup := app.HTMLString(p.teamQRCodePanel())
+	if !strings.Contains(markup, `alt="QR Code do WhatsApp da Inovar Refrigeração: (27) 99999-9999"`) {
+		t.Errorf("QR panel image alt must include the phone number")
+	}
+}
+
 func mustQRBitmap(t *testing.T, content string) [][]bool {
 	t.Helper()
 	code, err := qrcode.New(content, qrcode.Medium)

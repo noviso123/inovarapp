@@ -274,6 +274,11 @@ func TestBackupRestoreValidatesFirstAndMergesWithCallerRLS(t *testing.T) {
 	if !strings.Contains(strings.Join(writes, "|"), "/appointments?conflict=service_id") || !strings.Contains(response.Body.String(), `"ok":true`) {
 		t.Fatalf("wrong restore table conflict or result: writes=%v body=%s", writes, response.Body)
 	}
+	// D-14: a mensagem de sucesso avisa que os vínculos de acesso não
+	// foram restaurados e como religá-los.
+	if !strings.Contains(response.Body.String(), "não são restaurados") || !strings.Contains(response.Body.String(), "Criar conta de acesso") {
+		t.Fatalf("restore success must warn about unlinked customer access: %s", response.Body.String())
+	}
 }
 
 func TestBackupRestoreStopsWithResumeInformationAfterPartialWrite(t *testing.T) {
@@ -306,5 +311,41 @@ func TestBackupRestoreStopsWithResumeInformationAfterPartialWrite(t *testing.T) 
 	BackupHandler{Supabase: client}.ServeHTTP(response, request)
 	if response.Code != http.StatusBadGateway || writes != 2 || !strings.Contains(response.Body.String(), `"customers":1`) || !strings.Contains(response.Body.String(), "backup novamente") {
 		t.Fatalf("partial restore did not report resumable state: status=%d writes=%d body=%s", response.Code, writes, response.Body)
+	}
+}
+
+// TestBackupRestoreRejectsSensitiveSettingsWithGenericError trava a O-22: o
+// restore rejeita settings sensíveis com mensagem genérica — o erro interno
+// de validação vai só para o log e nenhum valor do arquivo vaza na resposta.
+func TestBackupRestoreRejectsSensitiveSettingsWithGenericError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth/v1/user":
+			_, _ = io.WriteString(w, `{"id":"staff-1"}`)
+		case "/rest/v1/profiles":
+			_, _ = io.WriteString(w, `[{"id":"staff-1","tipo":"ADMIN"}]`)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	client, err := supabase.New(supabase.Config{URL: server.URL, AnonKey: "anon", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive := `{"format":"inovarapp-go-backup","version":1,"customers":[{"id":"c1"}],"appliances":[{"id":"a1"}],"services":[{"id":"s1"}],"appointments":[{"service_id":"s1"}],"budgets":[{"id":"b1"}],"serviceHistory":[{"id":"h1"}],"settings":{"supabase_secret_marker":"MARKER-SEGREDO-123"}}`
+	request := httptest.NewRequest(http.MethodPost, "/api/backup", strings.NewReader(archive))
+	request.Header.Set("Authorization", "Bearer <redacted>")
+	response := httptest.NewRecorder()
+	BackupHandler{Supabase: client}.ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+	if !strings.Contains(response.Body.String(), "Backup contém uma configuração inválida ou sensível.") {
+		t.Fatalf("body=%s, want generic settings error", response.Body.String())
+	}
+	if strings.Contains(response.Body.String(), "MARKER-SEGREDO-123") || strings.Contains(response.Body.String(), "supabase_secret_marker") {
+		t.Errorf("response leaks archive internals: %s", response.Body.String())
 	}
 }

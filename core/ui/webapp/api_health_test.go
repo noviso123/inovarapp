@@ -27,12 +27,34 @@ func TestAPIHealthAndVersionWithoutSupabase(t *testing.T) {
 	if health.Code != http.StatusOK {
 		t.Fatalf("GET /api/health status=%d body=%q", health.Code, health.Body.String())
 	}
-	var healthBody map[string]string
+	var healthBody struct {
+		Status   string `json:"status"`
+		Database string `json:"database"`
+		WhatsApp string `json:"whatsapp"`
+		Cron     string `json:"cron"`
+		Push     struct {
+			Android string `json:"android"`
+			IOS     string `json:"ios"`
+			Web     string `json:"web"`
+		} `json:"push"`
+	}
 	if err := json.Unmarshal(health.Body.Bytes(), &healthBody); err != nil {
 		t.Fatalf("GET /api/health não retornou JSON válido: %v", err)
 	}
-	if healthBody["status"] != "ok" {
+	if healthBody.Status != "ok" {
 		t.Fatalf("GET /api/health body=%v", healthBody)
+	}
+	// O-20: sem credenciais de push, as três plataformas são "disabled".
+	for platform, state := range map[string]string{"android": healthBody.Push.Android, "ios": healthBody.Push.IOS, "web": healthBody.Push.Web} {
+		if state != "disabled" {
+			t.Errorf("push %s=%q without credentials, want disabled", platform, state)
+		}
+	}
+	// O-27: sem nenhuma integração configurada, tudo é "disabled".
+	for name, state := range map[string]string{"database": healthBody.Database, "whatsapp": healthBody.WhatsApp, "cron": healthBody.Cron} {
+		if state != "disabled" {
+			t.Errorf("health %s=%q without configuration, want disabled", name, state)
+		}
 	}
 
 	version := httptest.NewRecorder()
@@ -75,5 +97,51 @@ func TestAPIVersionReportsVercelCommitWhenAvailable(t *testing.T) {
 	}
 	if body["commit"] != "abc123def456" {
 		t.Fatalf("GET /api/version commit=%v, want abc123def456", body["commit"])
+	}
+}
+
+// TestAPIHealthProbesDatabaseWhatsAppAndCron trava a O-27: com as
+// integrações configuradas, o health sonda o banco (Supabase /auth/v1/health)
+// e o WhatsApp (/healthz) e reporta ok/unreachable; o cron só reporta
+// configured (não há como verificar os jobs pg_cron a partir daqui).
+func TestAPIHealthProbesDatabaseWhatsAppAndCron(t *testing.T) {
+	supabase := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/auth/v1/health" {
+			t.Errorf("supabase probe path=%s, want /auth/v1/health", r.URL.Path)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer supabase.Close()
+	whatsapp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/healthz" {
+			t.Errorf("whatsapp probe path=%s, want /healthz", r.URL.Path)
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer whatsapp.Close()
+
+	t.Setenv("SUPABASE_URL", supabase.URL)
+	t.Setenv("VITE_SUPABASE_URL", "")
+	t.Setenv("SUPABASE_ANON_KEY", "test-anon")
+	t.Setenv("WHATSAPP_OWN_URL", whatsapp.URL)
+	t.Setenv("CRON_SECRET", "test-secret")
+
+	handler := NewAPIHandler()
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/health", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("GET /api/health status=%d body=%q", recorder.Code, recorder.Body.String())
+	}
+	var body struct {
+		Status   string `json:"status"`
+		Database string `json:"database"`
+		WhatsApp string `json:"whatsapp"`
+		Cron     string `json:"cron"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Status != "ok" || body.Database != "ok" || body.WhatsApp != "unreachable" || body.Cron != "configured" {
+		t.Fatalf("health=%+v, want status ok, database ok, whatsapp unreachable, cron configured", body)
 	}
 }

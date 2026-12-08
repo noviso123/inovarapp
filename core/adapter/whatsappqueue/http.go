@@ -163,7 +163,7 @@ func (h HTTPHandler) list(w http.ResponseWriter, ctx context.Context) {
 		}
 		views = append(views, view)
 	}
-	queueJSON(w, http.StatusOK, map[string]any{"items": views, "counts": counts, "loaded_at": time.Now().UTC()})
+	queueJSON(w, http.StatusOK, map[string]any{"items": views, "counts": counts, "vivacidade": QueueLiveness(messages, time.Now().UTC()), "loaded_at": time.Now().UTC()})
 }
 
 func queueDependencyFailure(w http.ResponseWriter, resource, stage string, result supabase.Result, err error) {

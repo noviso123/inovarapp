@@ -2,26 +2,62 @@ package domain
 
 import (
 	"bytes"
+	"encoding/base64"
 	"errors"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/jpeg"
+	"image/png"
 	"strings"
 	"testing"
 )
 
+// testSignatureImage builds a small valid image with a drawn diagonal stroke
+// (a real signature) or a blank canvas, encoded as PNG or JPEG.
+func testSignatureImage(t *testing.T, format string, blank bool, width, height int) []byte {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, width, height))
+	draw.Draw(img, img.Bounds(), &image.Uniform{color.White}, image.Point{}, draw.Src)
+	if !blank {
+		for i := 0; i < width && i < height*2; i++ {
+			img.SetNRGBA(i, height/2+i%(height/2), color.NRGBA{R: 0, G: 0, B: 0, A: 255})
+			img.SetNRGBA(i, height/2+i%(height/2)+1, color.NRGBA{R: 0, G: 0, B: 0, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	switch format {
+	case "png":
+		if err := png.Encode(&buf, img); err != nil {
+			t.Fatal(err)
+		}
+	case "jpeg":
+		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 90}); err != nil {
+			t.Fatal(err)
+		}
+	default:
+		t.Fatalf("unknown test image format %q", format)
+	}
+	return buf.Bytes()
+}
+
 func TestValidateBudgetSignatureAcceptsPngAndJpegDataURLs(t *testing.T) {
-	png := "data:image/png;base64,iVBORw0KGgo="
-	image, contentType, err := DecodeBudgetSignature(png)
-	if err != nil || contentType != "image/png" || !bytes.Equal(image, []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}) {
+	pngBytes := testSignatureImage(t, "png", false, 120, 40)
+	pngURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes)
+	image, contentType, err := DecodeBudgetSignature(pngURL)
+	if err != nil || contentType != "image/png" || !bytes.Equal(image, pngBytes) {
 		t.Fatalf("DecodeBudgetSignature(png) = %v, %q, %v", image, contentType, err)
 	}
-	if err := ValidateBudgetSignature(png); err != nil {
+	if err := ValidateBudgetSignature(pngURL); err != nil {
 		t.Fatalf("ValidateBudgetSignature(png) = %v", err)
 	}
-	jpeg := "data:image/jpeg;base64,/9j/"
-	image, contentType, err = DecodeBudgetSignature(jpeg)
-	if err != nil || contentType != "image/jpeg" || !bytes.Equal(image, []byte{0xFF, 0xD8, 0xFF}) {
+	jpegBytes := testSignatureImage(t, "jpeg", false, 120, 40)
+	jpegURL := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpegBytes)
+	image, contentType, err = DecodeBudgetSignature(jpegURL)
+	if err != nil || contentType != "image/jpeg" || !bytes.Equal(image, jpegBytes) {
 		t.Fatalf("DecodeBudgetSignature(jpeg) = %v, %q, %v", image, contentType, err)
 	}
-	if err := ValidateBudgetSignature(jpeg); err != nil {
+	if err := ValidateBudgetSignature(jpegURL); err != nil {
 		t.Fatalf("ValidateBudgetSignature(jpeg) = %v", err)
 	}
 }
@@ -38,6 +74,13 @@ func TestValidateBudgetSignatureRejectsOversizedAndMalformed(t *testing.T) {
 		{"empty payload", "data:image/png;base64,", ErrBudgetSignatureInvalid},
 		{"invalid base64 payload", "data:image/png;base64,!!!", ErrBudgetSignatureInvalid},
 		{"oversized", "data:image/png;base64," + strings.Repeat("A", 400000), ErrBudgetSignatureTooLarge},
+		// F-05: a valid base64 payload that is not a real image must fail.
+		{"magic bytes only", "data:image/png;base64,iVBORw0KGgo=", ErrBudgetSignatureInvalid},
+		{"random bytes as png", "data:image/png;base64,AAAA", ErrBudgetSignatureInvalid},
+		{"png bytes declared as jpeg", "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(testSignatureImage(t, "png", false, 120, 40)), ErrBudgetSignatureInvalid},
+		{"blank png canvas", "data:image/png;base64," + base64.StdEncoding.EncodeToString(testSignatureImage(t, "png", true, 120, 40)), ErrBudgetSignatureBlank},
+		{"blank jpeg canvas", "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(testSignatureImage(t, "jpeg", true, 120, 40)), ErrBudgetSignatureBlank},
+		{"tiny png", "data:image/png;base64," + base64.StdEncoding.EncodeToString(testSignatureImage(t, "png", false, 10, 5)), ErrBudgetSignatureTooSmall},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {

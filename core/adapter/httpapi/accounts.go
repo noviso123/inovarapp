@@ -35,6 +35,84 @@ const (
 
 var accountEmailPattern = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
 
+// weakPasswordBlocklist holds passwords that are never accepted, even
+// when supplied by the team (W-04). Compared case-insensitively after
+// stripping non-alphanumerics, so "Senha123" and "senha-123" match too.
+var weakPasswordBlocklist = []string{
+	"123456", "1234567", "12345678", "123456789", "1234567890", "12345",
+	"123123", "111111", "000000", "11111111", "00000000", "654321",
+	"987654321", "senha", "senha123", "senha1234", "senha123456",
+	"password", "qwerty", "qwerty123", "abc123", "1q2w3e",
+	"admin", "admin123", "inovar", "inovar123",
+}
+
+// weakPasswordReason reports why a user-supplied password is rejected, or
+// "" when it is acceptable. Generated temporary passwords bypass this
+// check: they are random by construction.
+func weakPasswordReason(password, email, name string) string {
+	if len(password) < 8 {
+		return "a senha deve ter no mínimo 8 caracteres"
+	}
+	normalized := strings.Map(func(r rune) rune {
+		if r >= 'A' && r <= 'Z' {
+			return r + ('a' - 'A')
+		}
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, password)
+	for _, blocked := range weakPasswordBlocklist {
+		if normalized == blocked {
+			return "essa senha é muito comum; escolha outra"
+		}
+	}
+	lower := strings.ToLower(password)
+	// Runs of 4+ identical, ascending or descending characters
+	// ("aaaa", "1234", "abcd", "4321") are trivially guessable.
+	for i := 0; i+4 <= len(lower); i++ {
+		window := lower[i : i+4]
+		if window[0] == window[1] && window[1] == window[2] && window[2] == window[3] {
+			return "a senha não pode ter 4 caracteres iguais em sequência"
+		}
+		ascending, descending := true, true
+		for j := 1; j < 4; j++ {
+			if window[j] != window[j-1]+1 {
+				ascending = false
+			}
+			if window[j] != window[j-1]-1 {
+				descending = false
+			}
+		}
+		if ascending || descending {
+			return "a senha não pode ter sequência de 4 caracteres (como 1234 ou abcd)"
+		}
+	}
+	// The password must not be (or contain) the user's own e-mail
+	// local-part or name: those are the first guesses in any attack.
+	for _, personal := range personalPasswordTokens(email, name) {
+		if len(personal) >= 3 && strings.Contains(lower, personal) {
+			return "a senha não pode conter seu nome ou e-mail"
+		}
+	}
+	return ""
+}
+
+func personalPasswordTokens(email, name string) []string {
+	tokens := []string{}
+	if at := strings.Index(email, "@"); at > 0 {
+		local := strings.ToLower(strings.TrimSpace(email[:at]))
+		tokens = append(tokens, local)
+		for _, part := range strings.Split(local, ".") {
+			tokens = append(tokens, part)
+		}
+	}
+	for _, part := range strings.Fields(strings.ToLower(name)) {
+		tokens = append(tokens, part)
+	}
+	return tokens
+}
+
 type AccountsHandler struct {
 	Supabase         *supabase.Client
 	WhatsApp         whatsapp.Sender
@@ -131,11 +209,11 @@ func (h AccountsHandler) createOwnAccount(w http.ResponseWriter, r *http.Request
 		writeAccountJSON(w, http.StatusBadRequest, accountResponse{Error: "Informe um e-mail válido"})
 		return
 	}
-	if len(request.Password) < 6 {
-		writeAccountJSON(w, http.StatusBadRequest, accountResponse{Error: "A senha deve ter no mínimo 6 caracteres"})
+	name := strings.TrimSpace(request.Name)
+	if reason := weakPasswordReason(request.Password, email, name); reason != "" {
+		writeAccountJSON(w, http.StatusBadRequest, accountResponse{Error: "Senha fraca: " + reason})
 		return
 	}
-	name := strings.TrimSpace(request.Name)
 	if name == "" {
 		writeAccountJSON(w, http.StatusBadRequest, accountResponse{Error: "Informe seu nome completo"})
 		return
@@ -179,14 +257,16 @@ func (h AccountsHandler) createCustomerAccount(w http.ResponseWriter, r *http.Re
 		return
 	}
 	email := strings.ToLower(strings.TrimSpace(request.Email))
-	// A password supplied by the team (6+ chars) is kept as-is. When none is
-	// supplied, generate a unique random temporary password instead of
-	// reusing a fixed default: a shared default stays valid forever on any
-	// account that is never accessed.
+	// A password supplied by the team is used as-is only when it is
+	// strong (W-04): weak or prohibited passwords (123456, sequences,
+	// the client's own name/e-mail) are rejected instead of being set
+	// on the account. When none is supplied, generate a unique random
+	// temporary password instead of reusing a fixed default: a shared
+	// default stays valid forever on any account that is never accessed.
 	password := request.Password
 	temporary := false
 	var passwordExpiresAt *time.Time
-	if len(password) < 6 {
+	if strings.TrimSpace(password) == "" {
 		generated, err := temporaryPassword()
 		if err != nil {
 			writeAccountJSON(w, http.StatusInternalServerError, accountResponse{Error: "Não foi possível gerar uma senha temporária"})
@@ -195,6 +275,9 @@ func (h AccountsHandler) createCustomerAccount(w http.ResponseWriter, r *http.Re
 		password, temporary = generated, true
 		expiresAt := time.Now().UTC().Add(temporaryPasswordTTL)
 		passwordExpiresAt = &expiresAt
+	} else if reason := weakPasswordReason(password, email, request.Name); reason != "" {
+		writeAccountJSON(w, http.StatusBadRequest, accountResponse{Error: "Senha fraca: " + reason})
+		return
 	}
 	user, err := h.Supabase.CreateAdminUser(r.Context(), supabase.CreateAdminUserInput{
 		Email: email, Password: password, Name: request.Name, Phone: request.Phone, MustChangePassword: true,
@@ -296,9 +379,9 @@ func (h AccountsHandler) resetCustomerPassword(w http.ResponseWriter, r *http.Re
 		if name == "" {
 			name = "Cliente"
 		}
-		message := "🔐 *Acesso temporário ao InovarApp*\n\nOlá, " + name + ". Sua senha foi redefinida pela equipe.\n\n" +
-			"📧 *Login:* " + profile.Email + "\n🔑 *Senha temporária:* " + password + "\n📲 " + publicAppURL + "\n\n" +
-			"No próximo acesso você deverá criar uma nova senha pessoal."
+		message := h.welcomeMessage(r.Context(), "redefinicao_senha", domain.ResolveWhatsAppTemplate(nil, "redefinicao_senha"),
+			map[string]string{"cliente": name, "email": profile.Email, "senha": password, "app": publicAppURL},
+		)
 		queued := h.enqueueWelcome(r.Context(), "boas-vindas:redefinicao:"+uuid.NewString(), "redefinicao_senha", customer.ProfileID, customer.WhatsApp, message, true, time.Hour) == nil
 		whatsappQueued = &queued
 		if queued {
@@ -456,20 +539,6 @@ func (h AccountsHandler) readAccountConfig(ctx context.Context) technicianAccoun
 		}
 	}
 	return config
-}
-
-func (h AccountsHandler) sendWelcome(ctx context.Context, phone, message string) error {
-	sender := h.WhatsApp
-	config := (WhatsAppHandler{Supabase: h.Supabase, Defaults: h.WhatsAppDefaults}).loadConfig(ctx)
-	if config.ProprioSession == "" {
-		config.ProprioSession = "inovar"
-	}
-	if config.ProprioURL == "" || config.ProprioToken == "" || config.ProprioSession == "" {
-		return errors.New("WhatsApp não configurado no servidor")
-	}
-	sendContext, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	return sender.SendText(sendContext, config, phone, message)
 }
 
 func (h AccountsHandler) enqueueWelcome(ctx context.Context, key, event, sourceID, phone, message string, sensitive bool, ttl time.Duration) error {

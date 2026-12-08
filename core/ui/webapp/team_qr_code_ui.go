@@ -53,7 +53,7 @@ func (p *serviceCatalogPage) teamQRCodePanel() app.UI {
 		previewContent = append(previewContent, app.Div().Class("portal-section__error").Role("alert").Body(app.Text(p.teamQRCodeError)))
 	} else if p.teamQRCodePNG != "" {
 		previewContent = append(previewContent,
-			app.Img().Class("team-qr__image").Src(p.teamQRCodePNG).Alt("QR Code de alta resolução da Inovar Refrigeração"),
+			app.Img().Class("team-qr__image").Src(p.teamQRCodePNG).Alt(teamQRCodeAlt(p.teamQRCodePhone)),
 			app.P().Class("team-qr__scan-note").Body(app.Text("Alto contraste, margem de leitura preservada e sem elementos sobre o código.")),
 			app.Div().Class("team-qr__downloads").Body(
 				app.A().Class("auth-submit team-qr__download").Href(p.teamQRCodeDownload).Attr("download", teamQRCodeFilename("png")).Body(app.Text("Baixar PNG em alta resolução")),
@@ -67,7 +67,7 @@ func (p *serviceCatalogPage) teamQRCodePanel() app.UI {
 		app.Div().Class("team-view-heading").Body(
 			app.Div().Body(
 				app.P().Class("catalog__eyebrow").Body(app.Text("MATERIAL DE DIVULGAÇÃO")),
-				app.H2().Class("catalog__title").Body(app.Text("QR Code da empresa")),
+				&teamSectionHeading{page: p, level: 2, className: "catalog__title", text: "QR Code da empresa", focusTarget: true},
 				app.P().Class("portal-section__intro").Body(app.Text("Gere e baixe seu QR Code temporário. O código é preparado neste dispositivo, sem salvar no banco e sem precisar de conexão para gerar ou baixar. Informe o número do WhatsApp, gere e baixe o PNG.")),
 			),
 		),
@@ -149,6 +149,13 @@ func (p *serviceCatalogPage) changeTeamQRCodeMessage(ctx app.Context, event app.
 	p.teamQRCodeMessage = event.Get("target").Get("value").String()
 	p.generateTeamQRCode()
 	ctx.Update()
+}
+
+func teamQRCodeAlt(phone string) string {
+	if number := strings.TrimSpace(phone); number != "" {
+		return "QR Code do WhatsApp da Inovar Refrigeração: " + number
+	}
+	return "QR Code de alta resolução da Inovar Refrigeração"
 }
 
 func teamQRCodeWhatsAppPayload(number, message string) (string, error) {

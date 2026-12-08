@@ -1,52 +1,64 @@
 package domain
 
 import (
-	"regexp"
 	"strings"
 	"testing"
 )
 
-func TestWhatsAppTemplateCatalogIsCompleteAndHasUniqueKeys(t *testing.T) {
-	templates := WhatsAppTemplates()
-	if len(templates) != 20 {
-		t.Fatalf("template count=%d", len(templates))
+func TestWhatsAppTemplateRegistryIsConsistent(t *testing.T) {
+	if problems := ValidateWhatsAppTemplates(); len(problems) > 0 {
+		t.Fatalf("template registry problems: %v", problems)
 	}
-	seen := make(map[string]bool, len(templates))
-	placeholderPattern := regexp.MustCompile(`\{\{\w+\}\}`)
-	values := map[string]string{"cliente": "Maria", "email": "maria@example.com", "senha": "123456", "empresa": "Inovar", "numero": "1", "os": "OS-1", "servico": "Limpeza", "data": "10/10/2026", "hora": "09:00", "valor": "R$ 250", "garantia": "90 dias", "app": AppPublicURL, "equipamento": "LG", "data_ultima": "01/01/2026", "situacao": "atraso", "meses": "6", "status": "CONCLUÍDO"}
-	for _, model := range templates {
-		if model.Key == "" || model.Title == "" || model.Default == "" || seen[model.Key] {
-			t.Fatalf("invalid/duplicate WhatsApp template: %+v", model)
-		}
-		seen[model.Key] = true
-		declared := make(map[string]bool, len(model.Placeholders))
-		for _, placeholder := range model.Placeholders {
-			declared[placeholder] = true
-		}
-		for _, placeholder := range placeholderPattern.FindAllString(model.Default, -1) {
-			if !declared[placeholder] {
-				t.Errorf("%s uses undeclared placeholder %s", model.Key, placeholder)
-			}
-		}
-		preview := ApplyWhatsAppPlaceholders(model.Default, values)
-		if strings.Contains(preview, "{{") {
-			t.Errorf("%s preview has unexpanded placeholder: %s", model.Key, preview)
-		}
+	if _, ok := WhatsAppTemplateByKey("status_agendado"); ok {
+		t.Fatal("status_agendado must be removed: no flow sends it")
+	}
+	if _, ok := WhatsAppTemplateByKey("os_status_atualizado"); ok {
+		t.Fatal("os_status_atualizado must be removed: no flow sends it")
 	}
 }
 
-func TestResolveWhatsAppTemplateUsesCustomTextAndFallsBackForBlank(t *testing.T) {
-	model, ok := WhatsAppTemplateByKey("status_cancelado")
+func TestRedefinicaoSenhaTemplate(t *testing.T) {
+	model, ok := WhatsAppTemplateByKey("redefinicao_senha")
 	if !ok {
-		t.Fatal("status_cancelado template missing")
+		t.Fatal("redefinicao_senha template missing")
 	}
-	if got := ResolveWhatsAppTemplate(map[string]string{"status_cancelado": " Personalizada {{cliente}} "}, model.Key); got != " Personalizada {{cliente}} " {
-		t.Fatalf("custom text=%q", got)
+	text, missing := ResolveAndApplyWhatsAppTemplate(nil, "redefinicao_senha", map[string]string{
+		"cliente": "Maria", "email": "maria@example.com", "senha": "Temp#4821", "app": AppPublicURL,
+	})
+	if len(missing) > 0 {
+		t.Fatalf("missing placeholders: %v", missing)
 	}
-	if got := ResolveWhatsAppTemplate(map[string]string{"status_cancelado": "  "}, model.Key); got != model.Default {
-		t.Fatalf("fallback=%q", got)
+	for _, want := range []string{"Maria", "maria@example.com", "Temp#4821", AppPublicURL, "Acesso temporário"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("reset message %q lacks %q", text, want)
+		}
 	}
-	if got := ApplyWhatsAppPlaceholders("Olá {{cliente}} {{desconhecido}}!", map[string]string{"cliente": "João"}); got != "Olá João !" {
-		t.Fatalf("placeholder output=%q", got)
+	if strings.Contains(text, "{{") {
+		t.Errorf("reset message has unfilled placeholder: %q", text)
+	}
+	_ = model
+}
+
+func TestAgendamentoCriadoHasHora(t *testing.T) {
+	text, missing := ResolveAndApplyWhatsAppTemplate(nil, "agendamento_criado", map[string]string{
+		"cliente": "João", "data": "10/09/2026", "hora": "09:00", "servico": "Limpeza de Ar", "empresa": "Inovar Refrigeração", "app": AppPublicURL,
+	})
+	if len(missing) > 0 {
+		t.Fatalf("missing placeholders: %v", missing)
+	}
+	if !strings.Contains(text, "10/09/2026 às 09:00") {
+		t.Errorf("agendamento_criado lacks date+hour: %q", text)
+	}
+}
+
+func TestMissingPlaceholders(t *testing.T) {
+	if got := MissingPlaceholders("Olá {{cliente}}, às {{hora}}", map[string]string{"cliente": "João"}); len(got) != 1 || got[0] != "hora" {
+		t.Fatalf("MissingPlaceholders = %v, want [hora]", got)
+	}
+	if got := MissingPlaceholders("Olá {{cliente}}", map[string]string{"cliente": "João"}); len(got) != 0 {
+		t.Fatalf("MissingPlaceholders = %v, want []", got)
+	}
+	if text, missing := ResolveAndApplyWhatsAppTemplate(nil, "lembrete_uma_hora", map[string]string{"cliente": "João", "empresa": "Inovar", "data": "10/09/2026", "servico": "Limpeza"}); text != "" || len(missing) == 0 {
+		t.Fatalf("incomplete template must render empty with missing list, got text=%q missing=%v", text, missing)
 	}
 }

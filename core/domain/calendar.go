@@ -9,6 +9,13 @@ import (
 	"time"
 )
 
+// DefaultAppointmentDuration is the appointment length used when no
+// duration is stored per appointment (W-17): legacy rows without
+// duracao_minutos (migration Fase 3) and the invite flow when the caller
+// does not set DurationMinutes. Stored durations (15–480 min) win wherever
+// the row is available — conflict check and calendar feed.
+const DefaultAppointmentDuration = 2 * time.Hour
+
 type CalendarInvite struct {
 	ID              string
 	Title           string
@@ -44,7 +51,7 @@ func CalendarEventFromInvite(invite CalendarInvite, location *time.Location) (Ca
 	if err != nil {
 		return CalendarEvent{}, fmt.Errorf("invalid calendar date or time: %w", err)
 	}
-	duration := 120
+	duration := int(DefaultAppointmentDuration.Minutes())
 	if invite.DurationMinutes != nil {
 		duration = *invite.DurationMinutes
 	}
@@ -119,7 +126,7 @@ func OutlookCalendarURL(invite CalendarInvite, location *time.Location) (string,
 	if err != nil {
 		return "", err
 	}
-	duration := 120
+	duration := int(DefaultAppointmentDuration.Minutes())
 	if invite.DurationMinutes != nil {
 		duration = *invite.DurationMinutes
 	}

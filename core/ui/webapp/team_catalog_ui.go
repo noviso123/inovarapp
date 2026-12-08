@@ -296,18 +296,29 @@ func (p *serviceCatalogPage) teamCatalogDialog() app.UI {
 	if f.Key != "" {
 		title = "Editar Tipo de Serviço"
 	}
-	return app.Div().Class("auth-backdrop team-catalog-backdrop").Body(app.Div().Class("auth-dialog team-catalog-dialog").Body(
-		app.H2().Class("auth-dialog__title").Body(app.Text(title)),
-		app.Form().Class("auth-form team-catalog-form").OnSubmit(func(ctx app.Context, event app.Event) { event.PreventDefault(); p.saveTeamCatalogForm(ctx, event) }).Body(
-			field("Nome do serviço", &f.Name, "text"), field("Preço (R$)", &f.Price, "number"),
-			field("Descrição", &f.Description, "text"), field("Tempo médio", &f.AverageTime, "text"),
-			field("Garantia padrão", &f.Warranty, "text"), field("Selo / destaque", &f.Badge, "text"),
-			app.Label().Class("auth-field team-catalog-field").Body(app.Text("Itens inclusos (um por linha)"), app.Textarea().Rows(5).Text(f.Items).OnChange(p.ValueTo(&f.Items))),
-			formErrorNotice(f.Message),
-			app.Div().Class("portal-budget__actions").Body(
-				app.Button().Class("auth-link").Type("button").Disabled(p.teamCatalogSaving).OnClick(func(ctx app.Context, event app.Event) { event.PreventDefault(); p.teamCatalogForm = nil; ctx.Update() }).Body(app.Text("Cancelar")),
-				app.Button().Class("auth-submit").Type("submit").Disabled(p.teamCatalogSaving).Body(app.Text("Salvar no catálogo")),
-			),
+	const dialogID = "team-catalog-dialog"
+	closeDialog := func(ctx app.Context, event app.Event) {
+		event.PreventDefault()
+		p.teamCatalogForm = nil
+		ctx.Update()
+	}
+	catalogForm := app.Form().Class("auth-form team-catalog-form").OnSubmit(func(ctx app.Context, event app.Event) { event.PreventDefault(); p.saveTeamCatalogForm(ctx, event) }).Body(
+		field("Nome do serviço", &f.Name, "text"), field("Preço (R$)", &f.Price, "number"),
+		field("Descrição", &f.Description, "text"), field("Tempo médio", &f.AverageTime, "text"),
+		field("Garantia padrão", &f.Warranty, "text"), field("Selo / destaque", &f.Badge, "text"),
+		app.Label().Class("auth-field team-catalog-field").Body(app.Text("Itens inclusos (um por linha)"), app.Textarea().Rows(5).Text(f.Items).OnChange(p.ValueTo(&f.Items))),
+		formErrorNotice(f.Message),
+		app.Div().Class("portal-budget__actions").Body(
+			app.Button().Class("auth-link").Type("button").Disabled(p.teamCatalogSaving).OnClick(closeDialog).Body(app.Text("Cancelar")),
+			app.Button().Class("auth-submit").Type("submit").Disabled(p.teamCatalogSaving).Body(app.Text("Salvar no catálogo")),
 		),
+	)
+	if p.teamCatalogSaving {
+		catalogForm.Attr("aria-busy", "true")
+	}
+	return app.Div().Class("auth-backdrop team-catalog-backdrop").OnClick(dialogBackdropClick(closeDialog)).Body(app.Div().Class("auth-dialog team-catalog-dialog").ID(dialogID).Role("dialog").Attr("aria-modal", "true").Attr("aria-labelledby", dialogTitleID(dialogID)).TabIndex(-1).OnKeyDown(dialogKeyHandler(dialogID, closeDialog)).Body(
+		&dialogFocusAnchor{dialogID: dialogID},
+		app.H2().ID(dialogTitleID(dialogID)).Class("auth-dialog__title").Body(app.Text(title)),
+		catalogForm,
 	))
 }

@@ -12,6 +12,10 @@ func downloadTeamBackup(ctx app.Context, endpoint, token string) error {
 	return errors.New("download do backup disponível somente na interface web")
 }
 
-func selectAndRestoreTeamBackup(ctx app.Context, endpoint, token string) (string, error) {
+func selectTeamBackupFile() (string, error) {
+	return "", errors.New("restauração disponível somente na interface web")
+}
+
+func uploadTeamBackupContent(endpoint, token, content string) (string, error) {
 	return "", errors.New("restauração disponível somente na interface web")
 }

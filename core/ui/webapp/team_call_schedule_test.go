@@ -21,12 +21,25 @@ func TestTeamCallScheduleDefaultsAndAppointmentPayload(t *testing.T) {
 func TestTeamScheduledCallMessageMatchesLegacyPlaceholders(t *testing.T) {
 	profile := domain.TechnicianProfile{
 		BusinessName:     "Clima Inovar",
-		WhatsAppMessages: map[string]string{"chamado_agendado": "{{cliente}}|{{servico}}|{{data}}|{{hora}}|{{empresa}}|{{app}}"},
+		WhatsAppMessages: map[string]string{"agendamento_criado": "{{cliente}}|{{servico}}|{{data}}|{{hora}}|{{empresa}}|{{app}}"},
 	}
 	got := teamScheduledCallMessage(profile, "Ana Silva", "MANUTENCAO_CORRETIVA", "2026-10-05", "09:30")
 	want := "Ana|MANUTENCAO CORRETIVA|05/10/2026|09:30|Clima Inovar|" + domain.AppPublicURL
 	if got != want {
 		t.Fatalf("message=%q want=%q", got, want)
+	}
+}
+
+func TestAppointmentIdempotencyKeyIsStablePerSlot(t *testing.T) {
+	key := appointmentIdempotencyKey("service-1", "2026-10-05", "09:30")
+	if key != "agendamento:service-1:2026-10-05:09:30" {
+		t.Fatalf("key=%q", key)
+	}
+	if same := appointmentIdempotencyKey("service-1", "2026-10-05", "09:30"); same != key {
+		t.Fatalf("same slot must give the same key: %q vs %q", same, key)
+	}
+	if moved := appointmentIdempotencyKey("service-1", "2026-10-06", "09:30"); moved == key {
+		t.Fatalf("moved slot must give a new key: %q", moved)
 	}
 }
 

@@ -466,7 +466,7 @@ func (p *serviceCatalogPage) customerPortalProfileHeader() app.UI {
 			app.Button().Class("portal-profile__photo").Type("button").Disabled(p.portalProfilePhotoBusy).Attr("title", "Trocar foto de perfil").OnClick(p.changeCustomerProfilePhoto).Body(photoContent),
 		),
 		app.Div().Class("portal-profile__identity").Body(
-			app.Span().Class("portal-profile__eyebrow").Body(app.Text("PORTAL DO CLIENTE • INOVAR REFRIGERAÇÃO")),
+			app.Span().Class("portal-profile__eyebrow").Body(app.Text("PORTAL DO CLIENTE • "+brandCompanyUpper)),
 			app.H2().Class("portal-profile__title").Body(app.Text("Olá, "+firstName+"!")),
 			app.P().Class("portal-profile__intro").Body(app.Text("Acompanhe a saúde dos seus aparelhos de ar-condicionado, solicite limpeza de ar e consulte suas garantias.")),
 		),
@@ -474,7 +474,7 @@ func (p *serviceCatalogPage) customerPortalProfileHeader() app.UI {
 	if p.portalProfilePhotoURL != "" {
 		items[0] = app.Div().Class("portal-profile__photo-wrap").Body(
 			app.Button().Class("portal-profile__photo").Type("button").Disabled(p.portalProfilePhotoBusy).Attr("title", "Trocar foto de perfil").OnClick(p.changeCustomerProfilePhoto).Body(photoContent),
-			app.Button().Class("portal-profile__remove").Type("button").Disabled(p.portalProfilePhotoBusy).Attr("title", "Remover foto").OnClick(func(ctx app.Context, event app.Event) { event.PreventDefault(); p.portalProfilePhotoConfirm = true }).Body(app.Text("×")),
+			app.Button().Class("portal-profile__remove").Type("button").Disabled(p.portalProfilePhotoBusy).Attr("title", "Remover foto").Aria("label", "Remover foto").OnClick(func(ctx app.Context, event app.Event) { event.PreventDefault(); p.portalProfilePhotoConfirm = true }).Body(app.Text("×")),
 		)
 	}
 	if p.portalProfilePhotoError != "" {
@@ -534,7 +534,7 @@ func (p *serviceCatalogPage) closeCustomerPassword(ctx app.Context, event app.Ev
 }
 
 func (p *serviceCatalogPage) customerPasswordDialog() app.UI {
-	items := []app.UI{app.Div().Class("auth-dialog__heading").Body(app.H3().Class("auth-dialog__title").Body(app.Text("Alterar Minha Senha")), app.Button().Class("auth-close").Type("button").OnClick(p.closeCustomerPassword).Body(app.Text("✕")))}
+	items := []app.UI{app.Div().Class("auth-dialog__heading").Body(app.H3().Class("auth-dialog__title").Body(app.Text("Alterar Minha Senha")), app.Button().Class("auth-close").Type("button").Aria("label", "Fechar").OnClick(p.closeCustomerPassword).Body(app.Text("✕")))}
 	if p.portalPasswordNotice != "" {
 		items = append(items, app.P().Class("auth-message auth-message--success").Body(app.Text(p.portalPasswordNotice)))
 	}
@@ -935,7 +935,7 @@ func (p *serviceCatalogPage) submitPortalAppliance(ctx app.Context, event app.Ev
 }
 
 func customerPortalMaintenanceDate(now time.Time) string {
-	return now.UTC().Format("2006-01-02")
+	return now.In(domain.SaoPauloLocation()).Format("2006-01-02")
 }
 
 func (p *serviceCatalogPage) scheduleCustomerPortalRefresh(ctx app.Context, userID string) {
@@ -966,7 +966,7 @@ func (p *serviceCatalogPage) customerPortalSection() app.UI {
 	content = append(content,
 		p.customerPortalProfileHeader(),
 		app.H2().Class("catalog__title").Body(app.Text("Minhas Ordens de Serviço & Agendamentos")),
-		app.P().Class("portal-section__intro").Body(app.Text("Status em tempo real das manutenções realizadas")),
+		app.P().Class("portal-section__intro").Body(app.Text("Status das manutenções realizadas, atualizado a cada 45 segundos")),
 	)
 	if p.portalProfileOpen {
 		content = append(content, p.customerProfileDialog())
@@ -1085,7 +1085,7 @@ func (p *serviceCatalogPage) customerPortalSection() app.UI {
 		)
 		if p.portalRequestOpen {
 			content = append(content, app.Div().Class("auth-backdrop").Body(app.Div().Class("auth-dialog").Role("dialog").Body(
-				app.Div().Class("auth-dialog__heading").Body(app.H3().Class("auth-dialog__title").Body(app.Text("Solicitar Atendimento da Inovar")), app.Button().Class("auth-close").Type("button").Disabled(p.portalRequestBusy).OnClick(p.closeCustomerRequest).Body(app.Text("✕"))),
+				app.Div().Class("auth-dialog__heading").Body(app.H3().Class("auth-dialog__title").Body(app.Text("Solicitar Atendimento da Inovar")), app.Button().Class("auth-close").Type("button").Disabled(p.portalRequestBusy).Aria("label", "Fechar").OnClick(p.closeCustomerRequest).Body(app.Text("✕"))),
 				app.Form().Class("auth-form").OnSubmit(p.submitPortalRequest).Body(append(requestFields,
 					app.Button().Class("auth-submit").Type("submit").Disabled(p.portalRequestBusy).Body(app.Text(func() string {
 						if p.portalRequestBusy {
@@ -1095,6 +1095,9 @@ func (p *serviceCatalogPage) customerPortalSection() app.UI {
 					}())),
 				)...),
 			)))
+		}
+		if p.portalPDFNotice != "" {
+			content = append(content, app.P().Class("portal-budget__feedback").Attr("role", "status").Body(app.Text(p.portalPDFNotice)))
 		}
 		content = append(content, p.customerBudgetsSection())
 	}
@@ -1201,7 +1204,7 @@ func (p *serviceCatalogPage) portalApplianceDialog() app.UI {
 	return app.Div().Class("auth-backdrop").Body(app.Div().Class("auth-dialog").Role("dialog").Body(
 		app.Div().Class("auth-dialog__heading").Body(
 			app.H3().Class("auth-dialog__title").Body(app.Text("Cadastrar Ar-Condicionado")),
-			app.Button().Class("auth-close").Type("button").Disabled(p.portalApplianceBusy).OnClick(p.togglePortalApplianceForm).Body(app.Text("✕")),
+			app.Button().Class("auth-close").Type("button").Disabled(p.portalApplianceBusy).Aria("label", "Fechar").OnClick(p.togglePortalApplianceForm).Body(app.Text("✕")),
 		),
 		p.portalApplianceForm(),
 	))
@@ -1229,8 +1232,41 @@ func (p *serviceCatalogPage) customerServiceCard(service map[string]any) app.UI 
 	}
 	if status == "CONCLUIDO" {
 		items = append(items, app.Span().Class("portal-service__warranty").Body(app.Text("✓ Garantia 90 Dias")))
+		// F-07: o comprovante em PDF (com garantia) já pode ser baixado
+		// pelo dono; o botão não existia no portal.
+		items = append(items, app.Div().Class("portal-budget__actions").Body(
+			app.Button().Class("auth-link").Type("button").Disabled(p.portalPDFBusy).OnClick(p.downloadPortalServiceOrderPDF(service)).Body(app.Text("Baixar PDF")),
+		))
 	}
 	return app.Article().Class("portal-service").Body(items...)
+}
+
+// downloadPortalServiceOrderPDF baixa o PDF da própria ordem de serviço
+// (F-07). Sem envio por WhatsApp: só o download.
+func (p *serviceCatalogPage) downloadPortalServiceOrderPDF(service map[string]any) app.EventHandler {
+	serviceID := portalText(service["id"])
+	return func(ctx app.Context, event app.Event) {
+		event.PreventDefault()
+		if p.portalPDFBusy || p.session == nil || serviceID == "" {
+			return
+		}
+		p.portalPDFBusy, p.portalPDFNotice = true, "Gerando PDF da ordem de serviço..."
+		endpoint, token := apiBaseURL()+"/api/os-pdf", p.session.AccessToken
+		go func() {
+			result := requestServiceOrderPDF(ctx, endpoint, token, serviceID, false)
+			if p.session == nil || p.session.AccessToken != token {
+				return
+			}
+			p.portalPDFBusy = false
+			if result.err != nil || result.status != http.StatusOK {
+				p.portalPDFNotice = "Não foi possível baixar o PDF. Verifique a conexão e tente novamente."
+			} else {
+				p.portalPDFNotice = "A ordem de serviço foi baixada em PDF."
+			}
+			ctx.Update()
+		}()
+		ctx.Update()
+	}
 }
 
 func customerServiceCardDate(scheduledValue, requestedValue any) string {

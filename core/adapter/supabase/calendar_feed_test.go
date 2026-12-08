@@ -88,6 +88,9 @@ func TestCalendarFeedICSLoadsOnlyAfterTokenValidation(t *testing.T) {
 				t.Errorf("customers select = %q, want only id,nome", got)
 			}
 			_, _ = io.WriteString(w, `[{"id":"cli-1","nome":"João, Jr.","endereco":"Rua A; 10","bairro":"Centro","cidade":"Vitória","whatsapp":"27999990000"}]`)
+		case "/rest/v1/appointments":
+			// W-17: sem durações gravadas o feed usa o padrão de 2h.
+			_, _ = io.WriteString(w, `[]`)
 		default:
 			t.Errorf("unexpected Supabase path: %s", r.URL.String())
 			http.NotFound(w, r)
@@ -170,5 +173,43 @@ func TestServeCalendarFeedPreservesMethodAndNotFoundResponses(t *testing.T) {
 	client.ServeCalendarFeed(legacyRecorder, httptest.NewRequest(http.MethodGet, "/api/calendario-ics?token=feed-secret", nil))
 	if legacyRecorder.Code != http.StatusNotFound {
 		t.Fatalf("legacy single token response = %d %s", legacyRecorder.Code, legacyRecorder.Body.String())
+	}
+}
+
+// TestCalendarFeedICSUsesAppointmentDuration trava a W-17: o fim do evento
+// usa a duracao_minutos gravada; sem ela vale o padrão de 2h.
+func TestCalendarFeedICSUsesAppointmentDuration(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case calendarFeedConfigPath:
+			_, _ = io.WriteString(w, calendarFeedTestConfig())
+		case "/rest/v1/services":
+			_, _ = io.WriteString(w, `[
+{"id":"svc-1","tipo":"LIMPEZA","descricao":"Limpeza","status":"AGENDADO","data_agendamento":"2026-10-03","hora_agendamento":"09:30","cliente_id":"cli-1"},
+{"id":"svc-2","tipo":"LIMPEZA","descricao":"Limpeza","status":"AGENDADO","data_agendamento":"2026-10-03","hora_agendamento":"14:00","cliente_id":"cli-1"}
+]`)
+		case "/rest/v1/customers":
+			_, _ = io.WriteString(w, `[{"id":"cli-1","nome":"João"}]`)
+		case "/rest/v1/appointments":
+			_, _ = io.WriteString(w, `[{"service_id":"svc-1","duracao_minutos":30}]`)
+		default:
+			t.Errorf("unexpected Supabase path: %s", r.URL.String())
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	client := testClient(t, server.URL, "public-anon", "service-secret")
+	generatedAt := time.Date(2026, 10, 3, 13, 0, 0, 0, time.FixedZone("BRT", -3*60*60))
+	ics, err := client.CalendarFeedICS(context.Background(), calendarFeedTokenA, generatedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// svc-1: 09:30 BRT (12:30 UTC) + 30 min = 13:00 UTC.
+	if !strings.Contains(ics, "DTSTART:20261003T123000Z") || !strings.Contains(ics, "DTEND:20261003T130000Z") {
+		t.Errorf("svc-1 must end 13:00 UTC (30 min) in:\n%s", ics)
+	}
+	// svc-2: 14:00 BRT (17:00 UTC) sem duração gravada = +2h = 19:00 UTC.
+	if !strings.Contains(ics, "DTSTART:20261003T170000Z") || !strings.Contains(ics, "DTEND:20261003T190000Z") {
+		t.Errorf("svc-2 must end 19:00 UTC (default 2h) in:\n%s", ics)
 	}
 }

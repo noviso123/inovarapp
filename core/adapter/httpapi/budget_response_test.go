@@ -1,7 +1,13 @@
 package httpapi
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,8 +19,25 @@ import (
 	"inovarapp/core/domain"
 )
 
+// testSignatureDataURL builds a small valid PNG with a drawn stroke, as the
+// capture canvas produces. F-05 rejects bare magic bytes, so fixtures must
+// be real images.
+func testSignatureDataURL(t *testing.T) string {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, 120, 40))
+	draw.Draw(img, img.Bounds(), &image.Uniform{color.White}, image.Point{}, draw.Src)
+	for i := 0; i < 120; i++ {
+		img.SetNRGBA(i, 20+i%10, color.NRGBA{A: 255})
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
+}
+
 func TestBudgetApprovalCustomerMessageIncludesAppLink(t *testing.T) {
-	message := expandAccountMessage(nil, "orcamento_aprovado_cliente", "", map[string]string{
+	message := expandAccountMessage(nil, "orcamento_aprovado_cliente", map[string]string{
 		"cliente": "Ana", "numero": "42", "valor": "R$ 280,00", "empresa": "Inovar Refrigeração", "app": domain.AppPublicURL,
 	})
 	if !strings.Contains(message, domain.AppPublicURL) || strings.Contains(message, "{{app}}") {
@@ -77,7 +100,7 @@ func TestBudgetResponseApprovalStoresSignatureInStorageAndPreservesMetadata(t *t
 	handler := BudgetResponseHandler{Supabase: client, Notifier: notifier, Now: func() time.Time {
 		return time.Date(2026, 10, 3, 12, 13, 14, 123000000, time.FixedZone("BRT", -3*60*60))
 	}}
-	req := httptest.NewRequest(http.MethodPost, "/api/orcamento-resposta", strings.NewReader(`{"orcamento_id":"`+budgetID+`","acao":"APROVAR","assinatura":"data:image/png;base64,iVBORw0KGgo="}`))
+	req := httptest.NewRequest(http.MethodPost, "/api/orcamento-resposta", strings.NewReader(`{"orcamento_id":"`+budgetID+`","acao":"APROVAR","assinatura":"`+testSignatureDataURL(t)+`"}`))
 	req.Header.Set("Authorization", "Bearer user-access")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, req)
@@ -98,8 +121,8 @@ func TestBudgetResponseApprovalStoresSignatureInStorageAndPreservesMetadata(t *t
 		t.Fatalf("patch = %#v", patched)
 	}
 	// The PNG bytes must reach private Storage, not the description column.
-	if uploadContentType != "image/png" || uploadUpsert != "true" || string(uploaded) != "\x89PNG\r\n\x1a\n" {
-		t.Fatalf("storage upload contentType=%q upsert=%q bytes=%q", uploadContentType, uploadUpsert, uploaded)
+	if uploadContentType != "image/png" || uploadUpsert != "true" || !bytes.HasPrefix(uploaded, []byte("\x89PNG\r\n\x1a\n")) || len(uploaded) < 100 {
+		t.Fatalf("storage upload contentType=%q upsert=%q bytes=%d", uploadContentType, uploadUpsert, len(uploaded))
 	}
 	var metadata map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(patched["descricao"]), &metadata); err != nil {
@@ -179,7 +202,7 @@ func TestBudgetResponseApprovalFailsWhenSignatureStorageFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	handler := BudgetResponseHandler{Supabase: client}
-	req := httptest.NewRequest(http.MethodPost, "/api/orcamento-resposta", strings.NewReader(`{"orcamento_id":"`+budgetID+`","acao":"APROVAR","assinatura":"data:image/png;base64,iVBORw0KGgo="}`))
+	req := httptest.NewRequest(http.MethodPost, "/api/orcamento-resposta", strings.NewReader(`{"orcamento_id":"`+budgetID+`","acao":"APROVAR","assinatura":"`+testSignatureDataURL(t)+`"}`))
 	req.Header.Set("Authorization", "Bearer user-access")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, req)
@@ -200,7 +223,7 @@ func TestBudgetResponseRejectsMissingSignatureForCustomer(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer user-access")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, req)
-	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "Assinatura digital obrigatoria") {
+	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "Assinatura desenhada obrigatoria") {
 		t.Fatalf("status/body = %d %s", response.Code, response.Body)
 	}
 }

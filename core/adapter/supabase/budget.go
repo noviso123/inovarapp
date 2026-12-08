@@ -88,7 +88,7 @@ func MapSupabaseBudgetToLocal(row SupabaseBudget) domain.BudgetEstimate {
 
 	totalValue := domain.RoundToCents(numberOrZeroFloat(row.LaborValue) + numberOrZeroFloat(row.MaterialsValue))
 	if totalValue == 0 {
-		totalValue = numberOrZeroFloat(meta.TotalValue)
+		totalValue = domain.RoundToCents(numberOrZeroFloat(meta.TotalValue))
 	}
 	validUntil := row.ValidUntil
 	if validUntil == "" {
@@ -115,7 +115,7 @@ func MapSupabaseBudgetToLocal(row SupabaseBudget) domain.BudgetEstimate {
 		ApplianceDescription: firstNonEmpty(meta.ApplianceDesc, row.ServiceType),
 		Date:                 row.Date, ValidUntil: validUntil, Items: items,
 		TotalValue: totalValue, Discount: numberOrZeroFloat(meta.Discount),
-		FinalValue: numberOrZeroFloat(row.TotalValue), PaymentConditions: firstNonEmpty(row.Conditions, "A combinar"),
+		FinalValue: domain.RoundToCents(numberOrZeroFloat(row.TotalValue)), PaymentConditions: firstNonEmpty(row.Conditions, "A combinar"),
 		ExecutionTime: firstNonEmpty(meta.ExecutionTime, "A combinar"),
 		WarrantyTerms: firstNonEmpty(meta.WarrantyTerms, "Não informado — parametrização não registrada neste orçamento"),
 		Status:        status, CancelledAt: nonEmptyPointer(meta.CancelledAt), Notes: meta.Notes, Signature: nonEmptyPointer(meta.Signature),

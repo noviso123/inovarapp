@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"html/template"
+	"log"
 	"net/http"
 	"net/mail"
 	"strings"
@@ -70,7 +71,10 @@ func (h EmailHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if _, err := h.Sender.Send(r.Context(), cfg, mailadapter.Message{To: input.To, Subject: input.Subject, HTML: input.HTML}); err != nil {
-			writeResourceJSON(w, http.StatusBadGateway, map[string]string{"error": "Falha no envio de e-mail", "detalhe": shortEmailError(err)})
+			// O-22: o erro de envio vai só para o log; o cliente recebe
+			// a mensagem genérica, sem o "detalhe" com o erro bruto.
+			log.Printf("email send failed: %v", err)
+			writeResourceJSON(w, http.StatusBadGateway, map[string]string{"error": "Falha no envio de e-mail"})
 			return
 		}
 		writeResourceJSON(w, http.StatusOK, map[string]any{"ok": true, "canal": "gmail"})
@@ -89,7 +93,9 @@ func (h EmailHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		err := h.sendTest(r.Context(), cfg, name, to)
 		if err != nil {
-			writeResourceJSON(w, http.StatusOK, map[string]any{"ok": false, "mensagem": "Falha ao enviar o teste: " + shortEmailError(err)})
+			// O-22: o erro de envio vai só para o log.
+			log.Printf("email test failed: %v", err)
+			writeResourceJSON(w, http.StatusOK, map[string]any{"ok": false, "mensagem": "Falha ao enviar o teste."})
 			return
 		}
 		writeResourceJSON(w, http.StatusOK, map[string]any{"ok": true, "canal": "gmail"})
@@ -155,13 +161,16 @@ type emailResult struct {
 }
 
 func (h EmailHandler) sendBulk(w http.ResponseWriter, r *http.Request, cfg mailadapter.Config, input emailRequest) {
-	result, err := h.Supabase.ServiceRequest(r.Context(), "/rest/v1/customers?select=id,nome,profile_id,profiles!customers_profile_id_fkey(email)", supabase.RequestOptions{Method: http.MethodGet})
-	if err != nil || result.StatusCode < 200 || result.StatusCode >= 300 {
+	// D-10: a lista de clientes percorre todas as páginas (limit+offset
+	// com ordem estável) em vez de um único select truncado em 1000.
+	raw, err := h.Supabase.ServiceReadAllRows(r.Context(), "/rest/v1/customers?select=id,nome,profile_id,profiles!customers_profile_id_fkey(email)")
+	if err != nil {
 		writeResourceJSON(w, http.StatusInternalServerError, map[string]string{"error": "Não foi possível carregar os clientes"})
 		return
 	}
 	var recipients []emailRecipient
-	if json.Unmarshal(result.Body, &recipients) != nil {
+	encoded, err := json.Marshal(raw)
+	if err != nil || json.Unmarshal(encoded, &recipients) != nil {
 		writeResourceJSON(w, http.StatusInternalServerError, map[string]string{"error": "Não foi possível carregar os clientes"})
 		return
 	}
@@ -198,7 +207,10 @@ func (h EmailHandler) sendBulk(w http.ResponseWriter, r *http.Request, cfg maila
 		if sendErr == nil {
 			sent++
 		} else {
-			item.Reason = shortEmailError(sendErr)
+			// O-22: o motivo por destinatário é genérico; o erro real vai
+			// só para o log (não expor detalhe do provedor por e-mail).
+			log.Printf("email bulk send failed to %s: %v", recipient.Profile.Email, sendErr)
+			item.Reason = "Falha no envio."
 		}
 		results = append(results, item)
 	}
@@ -226,11 +238,4 @@ func validEmail(value string) bool {
 	value = strings.TrimSpace(value)
 	address, err := mail.ParseAddress(value)
 	return err == nil && address.Address == value
-}
-func shortEmailError(err error) string {
-	value := strings.ReplaceAll(strings.ReplaceAll(err.Error(), "\r", " "), "\n", " ")
-	if len(value) > 120 {
-		value = value[:120]
-	}
-	return value
 }

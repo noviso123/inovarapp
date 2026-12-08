@@ -292,11 +292,11 @@ func (p *serviceCatalogPage) teamCompletionDialog() app.UI {
 		addChecks([2]string{"filtrosLavados", "Filtros desmontados e lavados"}, [2]string{"serpentinaHigienizada", "Serpentina evaporadora escovada e limpa"}, [2]string{"turbinaLimpa", "Turbina desobstruída (remoção de limo)"}, [2]string{"drenoDesobstruido", "Dreno e mangueiras desobstruídos"}, [2]string{"bandejaSanitizada", "Bandeja de condensado sanitizada"}, [2]string{"condensadoraLavada", "Condensadora externa lavada"}, [2]string{"aplicacaoBactericida", "Aplicação de bactericida homologado"}, [2]string{"testeEletricoCorrente", "Teste elétrico e consumo do compressor"})
 		addText("correnteAmperes", "Corrente (A)", "")
 		addText("pressaoGasPSI", "Pressão (PSI)", "")
-		addText("saltoTermicoDeltaT", "Delta T (Salto)", "")
+		addText("saltoTermicoDeltaT", "Delta T (Salto)", "Diferença entre o ar que entra e o ar que sai (°C)")
 	case string(domain.ServiceInstallation):
 		addChecks([2]string{"suporteNivelado", "Suporte evaporadora/condensadora com nível de bolha"}, [2]string{"testeNitrogenio", "Teste de estanqueidade das flanges com Nitrogênio"}, [2]string{"valvulasLiberadas", "Abertura das válvulas de serviço após estanqueidade"}, [2]string{"testeEletricoCorrente", "Fiação PP conforme norma do fabricante e disjuntor"})
-		addText("vacuoMicrons", "Vácuo da Linha (Microns)", "Informe o valor medido")
-		addText("superaquecimentoUtil", "Superaquecimento Útil", "Ex.: 5°C a 7°C")
+		addText("vacuoMicrons", "Vácuo da Linha (Microns)", "Valor medido em microns")
+		addText("superaquecimentoUtil", "Superaquecimento Útil", "Ex.: 5°C a 7°C — gás acima da temperatura de evaporação")
 	case string(domain.ServiceCorrective):
 		addText("diagnosticoTecnico", "Diagnóstico / Defeito Identificado", "Descreva o defeito identificado")
 		addText("capacitorTestado", "Teste do Capacitor (µF)", "Ex.: 35 µF")
@@ -316,35 +316,50 @@ func (p *serviceCatalogPage) teamCompletionDialog() app.UI {
 		addTextarea("diagnosticoTecnico", "Diagnóstico / Descrição do Serviço", "Descreva o que foi verificado e executado no equipamento")
 		addText("pecasSubstituidas", "Peças e Materiais Utilizados", "Ex.: Capacitor, filtro de linha")
 	}
-	return app.Div().Class("auth-backdrop").Body(app.Div().Class("auth-dialog team-completion-dialog").Body(
+	submitButton := app.Button().Class("auth-submit").Type("submit").Disabled(f.saving).Body(app.Text("Concluir Ordem de Serviço"))
+	completionFooterChildren := []app.UI{
+		app.Div().Class("portal-budget__actions").Body(app.Button().Class("auth-link").Type("button").Disabled(f.saving).OnClick(p.closeTeamCompletion).Body(app.Text("Cancelar")), submitButton),
+	}
+	if f.saving {
+		submitButton.Attr("aria-describedby", "team-completion-save-hint")
+		completionFooterChildren = append(completionFooterChildren, disabledReasonHint("team-completion-save-hint", "Concluindo ordem de serviço...", true))
+	}
+	completionFooter := app.Div().Body(completionFooterChildren...)
+	completionForm := app.Form().Class("auth-form team-completion-form").OnSubmit(p.submitTeamCompletion).Body(
+		app.Label().Class("auth-field").Body(app.Text("Tipo de Atendimento Técnico"), app.Select().Attr("value", f.serviceType).OnChange(p.setCompletionServiceType).Body(serviceOptions...)),
+		app.Div().Class("team-completion-checklist").Body(checklist...),
+		app.H3().Class("team-section__heading-title").Body(app.Text("Fechamento da Ordem de Serviço")),
+		app.Label().Class("auth-field").Body(app.Text("Mão de Obra (R$)"), app.Input().Type("number").Attr("min", 0).Attr("step", 10).Value(strconv.FormatFloat(f.laborPrice, 'f', -1, 64)).OnChange(func(ctx app.Context, event app.Event) {
+			f.laborPrice, _ = strconv.ParseFloat(event.Get("target").Get("value").String(), 64)
+		})),
+		app.Label().Class("auth-field").Body(app.Text("Peças / Materiais (R$)"), app.Input().Type("number").Attr("min", 0).Attr("step", 10).Value(strconv.FormatFloat(f.partsPrice, 'f', -1, 64)).OnChange(func(ctx app.Context, event app.Event) {
+			f.partsPrice, _ = strconv.ParseFloat(event.Get("target").Get("value").String(), 64)
+		})),
+		app.Label().Class("auth-field").Body(app.Text("Forma de Pagamento"), app.Select().Attr("value", f.payment).OnChange(p.ValueTo(&f.payment)).Body(app.Option().Value("PIX").Body(app.Text("PIX")), app.Option().Value("Cartão Crédito").Body(app.Text("Cartão Crédito")), app.Option().Value("Cartão Débito").Body(app.Text("Cartão Débito")), app.Option().Value("Dinheiro").Body(app.Text("Dinheiro")), app.Option().Value("A Faturar").Body(app.Text("A Faturar")))),
+		app.Label().Class("auth-field").Body(app.Text("Garantia (dias)"), app.Input().Type("number").Attr("min", 0).Value(strconv.Itoa(f.warrantyDays)).OnChange(func(ctx app.Context, event app.Event) {
+			f.warrantyDays, _ = strconv.Atoi(event.Get("target").Get("value").String())
+		})),
+		app.Label().Class("auth-field").Body(app.Text("Próxima manutenção (meses)"), app.Input().Type("number").Attr("min", 0).Value(strconv.Itoa(f.cycleMonths)).OnChange(func(ctx app.Context, event app.Event) {
+			f.cycleMonths, _ = strconv.Atoi(event.Get("target").Get("value").String())
+		})),
+		app.Label().Class("auth-field").Body(app.Text("Peças / Materiais Utilizados"), app.Input().Type("text").Value(f.partsUsed).OnChange(p.ValueTo(&f.partsUsed))),
+		app.Label().Class("auth-field").Body(app.Text("Observações"), app.Input().Type("text").Value(f.notes).OnChange(p.ValueTo(&f.notes))),
+		app.P().Class("portal-section__intro").Body(app.Text("Total: R$ "+formatPortalMoney(f.laborPrice+f.partsPrice))),
+		formErrorNotice(f.message),
+		completionFooter,
+	)
+	if f.saving {
+		completionForm.Attr("aria-busy", "true")
+	}
+	const dialogID = "team-completion-dialog"
+	return app.Div().Class("auth-backdrop").OnClick(dialogBackdropClick(p.closeTeamCompletion)).Body(app.Div().Class("auth-dialog team-completion-dialog").ID(dialogID).Role("dialog").Attr("aria-modal", "true").Attr("aria-labelledby", dialogTitleID(dialogID)).TabIndex(-1).OnKeyDown(dialogKeyHandler(dialogID, p.closeTeamCompletion)).Body(
+		&dialogFocusAnchor{dialogID: dialogID},
 		app.Div().Class("auth-dialog__heading").Body(app.Div().Body(
 			app.P().Class("catalog__eyebrow").Body(app.Text("ORDEM DE SERVIÇO")),
-			app.H2().Class("auth-dialog__title").Body(app.Text("Checklist e Ordem de Serviço")),
+			app.H2().ID(dialogTitleID(dialogID)).Class("auth-dialog__title").Body(app.Text("Checklist e Ordem de Serviço")),
 			app.P().Class("auth-dialog__intro").Body(app.Text(customerName+" • "+device)),
 		), app.Button().Class("auth-close").Type("button").Disabled(f.saving).OnClick(p.closeTeamCompletion).Body(app.Text("Fechar"))),
-		app.Form().Class("auth-form team-completion-form").OnSubmit(p.submitTeamCompletion).Body(
-			app.Label().Class("auth-field").Body(app.Text("Tipo de Atendimento Técnico"), app.Select().Attr("value", f.serviceType).OnChange(p.setCompletionServiceType).Body(serviceOptions...)),
-			app.Div().Class("team-completion-checklist").Body(checklist...),
-			app.H3().Class("team-section__heading-title").Body(app.Text("Fechamento da Ordem de Serviço")),
-			app.Label().Class("auth-field").Body(app.Text("Mão de Obra (R$)"), app.Input().Type("number").Attr("min", 0).Attr("step", 10).Value(strconv.FormatFloat(f.laborPrice, 'f', -1, 64)).OnChange(func(ctx app.Context, event app.Event) {
-				f.laborPrice, _ = strconv.ParseFloat(event.Get("target").Get("value").String(), 64)
-			})),
-			app.Label().Class("auth-field").Body(app.Text("Peças / Materiais (R$)"), app.Input().Type("number").Attr("min", 0).Attr("step", 10).Value(strconv.FormatFloat(f.partsPrice, 'f', -1, 64)).OnChange(func(ctx app.Context, event app.Event) {
-				f.partsPrice, _ = strconv.ParseFloat(event.Get("target").Get("value").String(), 64)
-			})),
-			app.Label().Class("auth-field").Body(app.Text("Forma de Pagamento"), app.Select().Attr("value", f.payment).OnChange(p.ValueTo(&f.payment)).Body(app.Option().Value("PIX").Body(app.Text("PIX")), app.Option().Value("Cartão Crédito").Body(app.Text("Cartão Crédito")), app.Option().Value("Cartão Débito").Body(app.Text("Cartão Débito")), app.Option().Value("Dinheiro").Body(app.Text("Dinheiro")), app.Option().Value("A Faturar").Body(app.Text("A Faturar")))),
-			app.Label().Class("auth-field").Body(app.Text("Garantia (dias)"), app.Input().Type("number").Attr("min", 0).Value(strconv.Itoa(f.warrantyDays)).OnChange(func(ctx app.Context, event app.Event) {
-				f.warrantyDays, _ = strconv.Atoi(event.Get("target").Get("value").String())
-			})),
-			app.Label().Class("auth-field").Body(app.Text("Próxima manutenção (meses)"), app.Input().Type("number").Attr("min", 0).Value(strconv.Itoa(f.cycleMonths)).OnChange(func(ctx app.Context, event app.Event) {
-				f.cycleMonths, _ = strconv.Atoi(event.Get("target").Get("value").String())
-			})),
-			app.Label().Class("auth-field").Body(app.Text("Peças / Materiais Utilizados"), app.Input().Type("text").Value(f.partsUsed).OnChange(p.ValueTo(&f.partsUsed))),
-			app.Label().Class("auth-field").Body(app.Text("Observações"), app.Input().Type("text").Value(f.notes).OnChange(p.ValueTo(&f.notes))),
-			app.P().Class("portal-section__intro").Body(app.Text("Total: R$ "+formatPortalMoney(f.laborPrice+f.partsPrice))),
-			formErrorNotice(f.message),
-			app.Div().Class("portal-budget__actions").Body(app.Button().Class("auth-link").Type("button").Disabled(f.saving).OnClick(p.closeTeamCompletion).Body(app.Text("Cancelar")), app.Button().Class("auth-submit").Type("submit").Disabled(f.saving).Body(app.Text("Concluir Ordem de Serviço"))),
-		),
+		completionForm,
 	))
 }
 

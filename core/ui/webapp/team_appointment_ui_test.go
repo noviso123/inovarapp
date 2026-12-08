@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/maxence-charriere/go-app/v11/pkg/app"
 	"inovarapp/core/domain"
 )
 
@@ -85,5 +86,70 @@ func TestAppointmentConfirmationRequiresSavedAppointmentAndPhone(t *testing.T) {
 				t.Fatalf("confirmation allowed=%t, want %t", got, test.want)
 			}
 		})
+	}
+}
+
+// A-11: the return date is optional (pre-filled from the profile cycle)
+// and a disabled save button explains why.
+func TestAppointmentReturnDateError(t *testing.T) {
+	if got := appointmentReturnDateError(""); got != "" {
+		t.Errorf("empty return date should be valid, got %q", got)
+	}
+	if got := appointmentReturnDateError("2027-06-15"); got != "" {
+		t.Errorf("valid return date should pass, got %q", got)
+	}
+	if got := appointmentReturnDateError("15/06/2027"); got == "" {
+		t.Error("invalid return date should fail")
+	}
+}
+
+func TestNewTeamAppointmentFormUsesProfileReturnCycle(t *testing.T) {
+	now := time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
+	profile := domain.TechnicianProfile{DefaultReturnMonths: 3, DefaultPrice: 250}
+	if f := newTeamAppointmentForm(profile, nil, now); f.ReturnDate != "2027-03-08" {
+		t.Errorf("return date with 3-month profile cycle = %q, want 2027-03-08", f.ReturnDate)
+	}
+	profile.DefaultReturnMonths = 0
+	if f := newTeamAppointmentForm(profile, nil, now); f.ReturnDate != "2027-06-08" {
+		t.Errorf("return date with unset profile cycle = %q, want 2027-06-08 (6-month fallback)", f.ReturnDate)
+	}
+}
+
+func TestAppointmentSaveDisabledReason(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		form   *teamAppointmentForm
+		saving bool
+		want   string
+	}{
+		{"nil form", nil, false, "Selecione um cliente"},
+		{"no client", &teamAppointmentForm{}, false, "Selecione um cliente"},
+		{"no appliance", &teamAppointmentForm{ClientID: "c1"}, false, "Selecione um aparelho"},
+		{"saving", &teamAppointmentForm{ClientID: "c1", ApplianceID: "a1"}, true, "Salvando agendamento"},
+		{"ready", &teamAppointmentForm{ClientID: "c1", ApplianceID: "a1"}, false, ""},
+	} {
+		if got := appointmentSaveDisabledReason(tc.form, tc.saving); !strings.Contains(got, tc.want) {
+			t.Errorf("%s: reason %q, want containing %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestAppointmentDialogShowsDisabledReasonAndOptionalReturn(t *testing.T) {
+	p := &serviceCatalogPage{teamNewAppointment: &teamAppointmentForm{Date: "2026-12-09", Time: "09:00"}}
+	markup := app.HTMLString(p.teamAppointmentDialog())
+	for _, want := range []string{
+		"Data do Retorno (opcional)",
+		"Selecione um cliente para salvar o agendamento.",
+		`aria-describedby="team-appointment-save-hint"`,
+		`id="team-appointment-save-hint"`,
+		`role="status"`,
+	} {
+		if !strings.Contains(markup, want) {
+			t.Errorf("appointment dialog missing %q", want)
+		}
+	}
+	ready := &serviceCatalogPage{teamNewAppointment: &teamAppointmentForm{ClientID: "c1", ApplianceID: "a1", Date: "2026-12-09", Time: "09:00"}}
+	if markup := app.HTMLString(ready.teamAppointmentDialog()); strings.Contains(markup, "team-appointment-save-hint") {
+		t.Errorf("ready form should not show a disabled reason")
 	}
 }

@@ -11,6 +11,16 @@ import (
 	"time"
 )
 
+// Resend é o provedor ALTERNATIVO de e-mail (O-19: documentado, não
+// removido). Não é código morto: ConfiguredSender — usado por /api/email
+// (core/ui/webapp/main.go), pelo handler de e-mail (httpapi/email.go) e
+// pelos alertas do cron (alertcron/handler.go) — escolhe o canal nesta
+// ordem: (1) Gmail API via OAuth quando há refresh token; (2) Resend
+// quando EMAIL_API_KEY + EMAIL_FROM estão configurados; (3) Gmail SMTP
+// com senha de app como último fallback. Remover este arquivo quebraria
+// o canal (2) para quem tem EMAIL_API_KEY configurado. Para desativar o
+// Resend, basta não configurar EMAIL_API_KEY/EMAIL_FROM — nenhum código
+// precisa mudar.
 type ResendSender struct{ Client *http.Client }
 
 func (s ResendSender) Send(ctx context.Context, config Config, message Message) (string, error) {

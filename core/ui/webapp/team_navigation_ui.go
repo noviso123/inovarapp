@@ -1,15 +1,32 @@
 package webapp
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/maxence-charriere/go-app/v11/pkg/app"
 )
 
 type teamNavigationItem struct {
-	label  string
-	anchor string
-	count  int
+	label         string
+	anchor        string
+	count         int
+	countSingular string
+	countPlural   string
+}
+
+// teamNavigationAccessibleLabel names a nav link with its count (A-15), so
+// a screen reader announces the badge the sighted user sees, e.g.
+// "Central de Atendimento, 3 retornos pendentes". With no count the label
+// is the plain section name.
+func teamNavigationAccessibleLabel(item teamNavigationItem) string {
+	if item.count <= 0 || item.countSingular == "" {
+		return item.label
+	}
+	if item.count == 1 {
+		return item.label + ", 1 " + item.countSingular
+	}
+	return item.label + ", " + strconv.Itoa(item.count) + " " + item.countPlural
 }
 
 func teamNavigationKey(anchor string) string {
@@ -64,10 +81,8 @@ func (p *serviceCatalogPage) selectTeamSection(anchor string) app.EventHandler {
 		event.PreventDefault()
 		p.teamActiveSection = teamNavigationKey(anchor)
 		p.teamNavOpen = false
-		if pageURL := app.Window().URL(); pageURL != nil {
-			pageURL.Fragment = anchor
-			ctx.Page().ReplaceURL(pageURL)
-		}
+		p.teamFocusSectionOnMount = true
+		pushTeamSectionURL(anchor)
 		if anchor == "team-whatsapp-queue" {
 			p.loadWhatsAppQueue(ctx)
 		}
@@ -84,13 +99,13 @@ func (p *serviceCatalogPage) toggleTeamNavigation(ctx app.Context, event app.Eve
 func (p *serviceCatalogPage) teamWorkspaceNavigation() app.UI {
 	items := []teamNavigationItem{
 		{label: "Painel", anchor: "team-dashboard-metrics"},
-		{label: "Central de Atendimento", anchor: "team-contact-center", count: p.teamDashboard.ReturnsOverdue + p.teamDashboard.ReturnsThisWeek},
-		{label: "Propostas", anchor: "team-budgets", count: p.teamDashboard.TotalBudgets},
-		{label: "Agenda", anchor: "team-calendar", count: p.teamDashboard.Scheduled + p.teamDashboard.InProgress},
+		{label: "Central de Atendimento", anchor: "team-contact-center", count: p.teamDashboard.ReturnsOverdue + p.teamDashboard.ReturnsThisWeek, countSingular: "retorno pendente", countPlural: "retornos pendentes"},
+		{label: "Propostas", anchor: "team-budgets", count: p.teamDashboard.TotalBudgets, countSingular: "proposta", countPlural: "propostas"},
+		{label: "Agenda", anchor: "team-calendar", count: p.teamDashboard.Scheduled + p.teamDashboard.InProgress, countSingular: "agendamento", countPlural: "agendamentos"},
 		{label: "Financeiro", anchor: "team-finance"},
-		{label: "Serviços", anchor: "team-operations-services", count: p.teamDashboard.TotalServices},
-		{label: "Clientes", anchor: "team-customers", count: p.teamDashboard.Customers},
-		{label: "Mensagens WhatsApp", anchor: "team-whatsapp-queue", count: p.teamWhatsAppQueueCounts["pendente"] + p.teamWhatsAppQueueCounts["processando"]},
+		{label: "Serviços", anchor: "team-operations-services", count: p.teamDashboard.TotalServices, countSingular: "serviço", countPlural: "serviços"},
+		{label: "Clientes", anchor: "team-customers", count: p.teamDashboard.Customers, countSingular: "cliente", countPlural: "clientes"},
+		{label: "Mensagens WhatsApp", anchor: "team-whatsapp-queue", count: p.teamWhatsAppQueueCounts["pendente"] + p.teamWhatsAppQueueCounts["processando"], countSingular: "mensagem na fila", countPlural: "mensagens na fila"},
 		{label: "QR da Empresa", anchor: "team-qr-code"},
 	}
 	links := make([]app.UI, 0, len(items))
@@ -111,12 +126,11 @@ func (p *serviceCatalogPage) teamWorkspaceNavigation() app.UI {
 		if teamNavigationKey(item.anchor) == p.teamActiveSection || p.teamActiveSection == "" && item.anchor == "team-dashboard-metrics" {
 			className += " team-workspace-nav__link--active"
 		}
-		links = append(links, app.Button().Class(className).Type("button").Attr("aria-current", func() string {
-			if strings.Contains(className, "--active") {
-				return "page"
-			}
-			return "false"
-		}()).Attr("title", "Abrir "+item.label).OnClick(p.selectTeamSection(item.anchor)).Body(append([]app.UI{app.Span().Class("team-workspace-nav__icon").Body(app.Text(teamNavigationIcon(item.anchor)))}, label...)...))
+		link := app.Button().Class(className).Type("button").Attr("aria-label", teamNavigationAccessibleLabel(item)).Attr("title", "Abrir "+item.label).OnClick(p.selectTeamSection(item.anchor)).Body(append([]app.UI{app.Span().Class("team-workspace-nav__icon").Attr("aria-hidden", "true").Body(app.Text(teamNavigationIcon(item.anchor)))}, label...)...)
+		if strings.Contains(className, "--active") {
+			link.Attr("aria-current", "page")
+		}
+		links = append(links, link)
 	}
 	linksClass := "team-workspace-nav__links"
 	if p.teamNavOpen {
@@ -134,14 +148,14 @@ func (p *serviceCatalogPage) teamWorkspaceNavigation() app.UI {
 	return app.Nav().Class(navClass).Attr("aria-label", "Navegação do painel da equipe").Body(
 		app.Button().Class("team-workspace-nav__mobile-toggle").Type("button").Attr("aria-label", toggleLabel).Attr("aria-expanded", ariaBoolean(p.teamNavOpen)).OnClick(p.toggleTeamNavigation).Body(
 			app.Span().Body(app.Text(toggleText)),
-			app.Span().Class("team-workspace-nav__mobile-chevron").Body(app.Text(map[bool]string{true: "⌃", false: "⌄"}[p.teamNavOpen])),
+			app.Span().Class("team-workspace-nav__mobile-chevron").Attr("aria-hidden", "true").Body(app.Text(map[bool]string{true: "⌃", false: "⌄"}[p.teamNavOpen])),
 		),
 		app.Div().Class(linksClass).Body(links...),
 		app.Button().Class("team-workspace-nav__quick-budget").Type("button").Attr("aria-label", "Criar orçamento completo").Attr("title", "Criar orçamento completo").OnClick(func(ctx app.Context, event app.Event) {
 			p.teamNavOpen = false
 			p.openTeamBudgetForm()(ctx, event)
 		}).Body(
-			app.Span().Class("team-workspace-nav__quick-budget-icon").Body(app.Text("＋")),
+			app.Span().Class("team-workspace-nav__quick-budget-icon").Attr("aria-hidden", "true").Body(app.Text("＋")),
 			app.Span().Class("team-workspace-nav__quick-budget-label").Body(app.Text("Orçamento")),
 		),
 		app.Div().Class("team-workspace-nav__actions").Body(

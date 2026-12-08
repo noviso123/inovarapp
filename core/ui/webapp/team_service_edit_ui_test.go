@@ -32,7 +32,7 @@ func TestReceiptEditPanelMatchesLegacyEditableFields(t *testing.T) {
 	var rendered strings.Builder
 	app.PrintHTML(&rendered, ui)
 	markup := rendered.String()
-	for _, expected := range []string{"Data do serviço", "Valor (R$)", "Garantia (dias)", "Status atual", "Agendado", "Salvar no Banco"} {
+	for _, expected := range []string{"Data do serviço", "Valor (R$)", "Garantia (dias)", "Status atual", "Agendado", "Salvar serviço"} {
 		if !strings.Contains(markup, expected) {
 			t.Errorf("receipt editor is missing %q: %s", expected, markup)
 		}
@@ -50,7 +50,7 @@ func TestTeamServiceEditDialogDoesNotRenderEmptyErrorBanner(t *testing.T) {
 	if strings.Contains(markup, "portal-section__error") {
 		t.Fatalf("empty validation feedback rendered an error banner: %s", markup)
 	}
-	if !strings.Contains(markup, "Salvar no Banco") {
+	if !strings.Contains(markup, "Salvar serviço") {
 		t.Fatalf("service edit dialog omitted its save action: %s", markup)
 	}
 }

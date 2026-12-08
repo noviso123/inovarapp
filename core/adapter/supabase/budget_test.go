@@ -146,3 +146,22 @@ func TestTruncateUTF16DoesNotSplitUTF8Characters(t *testing.T) {
 		t.Fatalf("truncateUTF16 returned invalid boundary: length=%d", len([]rune(got)))
 	}
 }
+
+// TestMapSupabaseBudgetToLocalRoundsMoneyValues trava a F-18(b): valores
+// com mais de 2 casas vindos do banco são arredondados para o centavo no
+// mapper, nunca impressos com fração de centavo.
+func TestMapSupabaseBudgetToLocalRoundsMoneyValues(t *testing.T) {
+	row := SupabaseBudget{
+		ID: "budget-2", Number: "2026-0043", ClientID: "client-1",
+		Date: "2026-10-03", ValidUntil: "2026-10-18", ServiceType: "Limpeza",
+		LaborValue: 0, MaterialsValue: 0, TotalValue: 100.125, Status: "PENDENTE",
+		Description: `{"totalValue":50.125}`,
+	}
+	got := MapSupabaseBudgetToLocal(row)
+	if got.FinalValue != 100.13 {
+		t.Fatalf("FinalValue=%v, want 100.13", got.FinalValue)
+	}
+	if got.TotalValue != 50.13 {
+		t.Fatalf("TotalValue=%v, want 50.13 (fallback do metadata, arredondado)", got.TotalValue)
+	}
+}

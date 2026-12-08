@@ -45,14 +45,25 @@ type Config struct {
 	ServiceRoleKey   string
 	HTTPClient       HTTPDoer
 	MaxResponseBytes int64
+	// GoogleEncryptionKey (D-22) é a chave DEDICADA para cifrar as
+	// conexões Google (env INOVAR_GOOGLE_ENCRYPTION_KEY). Sem ela, o
+	// código usa a derivação legada SHA256("inovar-google-v1:" +
+	// serviceRoleKey) — que acopla a cifra à chave de serviço. A chave
+	// anterior (GoogleEncryptionKeyPrevious, env
+	// INOVAR_GOOGLE_ENCRYPTION_KEY_PREVIOUS) só serve para ler envelopes
+	// cifrados antes de uma rotação.
+	GoogleEncryptionKey         string
+	GoogleEncryptionKeyPrevious string
 }
 
 type Client struct {
-	baseURL          *url.URL
-	anonKey          string
-	serviceRoleKey   string
-	httpClient       HTTPDoer
-	maxResponseBytes int64
+	baseURL                     *url.URL
+	anonKey                     string
+	serviceRoleKey              string
+	googleEncryptionKey         string
+	googleEncryptionKeyPrevious string
+	httpClient                  HTTPDoer
+	maxResponseBytes            int64
 }
 
 type RequestOptions struct {
@@ -112,19 +123,23 @@ func New(cfg Config) (*Client, error) {
 		cfg.MaxResponseBytes = defaultMaxResponseBytes
 	}
 	return &Client{
-		baseURL:          baseURL,
-		anonKey:          cfg.AnonKey,
-		serviceRoleKey:   cfg.ServiceRoleKey,
-		httpClient:       cfg.HTTPClient,
-		maxResponseBytes: cfg.MaxResponseBytes,
+		baseURL:                     baseURL,
+		anonKey:                     cfg.AnonKey,
+		serviceRoleKey:              cfg.ServiceRoleKey,
+		googleEncryptionKey:         cfg.GoogleEncryptionKey,
+		googleEncryptionKeyPrevious: cfg.GoogleEncryptionKeyPrevious,
+		httpClient:                  cfg.HTTPClient,
+		maxResponseBytes:            cfg.MaxResponseBytes,
 	}, nil
 }
 
 func FromEnv() (*Client, error) {
 	return New(Config{
-		URL:            envFirst("SUPABASE_URL", "VITE_SUPABASE_URL"),
-		AnonKey:        envFirst("SUPABASE_ANON_KEY", "SUPABASE_PUBLISHABLE_KEY", "VITE_SUPABASE_ANON_KEY"),
-		ServiceRoleKey: envFirst("SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_SECRET_KEY"),
+		URL:                         envFirst("SUPABASE_URL", "VITE_SUPABASE_URL"),
+		AnonKey:                     envFirst("SUPABASE_ANON_KEY", "SUPABASE_PUBLISHABLE_KEY", "VITE_SUPABASE_ANON_KEY"),
+		ServiceRoleKey:              envFirst("SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_SECRET_KEY"),
+		GoogleEncryptionKey:         envFirst("INOVAR_GOOGLE_ENCRYPTION_KEY"),
+		GoogleEncryptionKeyPrevious: envFirst("INOVAR_GOOGLE_ENCRYPTION_KEY_PREVIOUS"),
 	})
 }
 

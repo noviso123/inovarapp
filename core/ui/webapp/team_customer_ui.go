@@ -23,17 +23,20 @@ type teamCustomerForm struct {
 	Email, Password                                        string
 	Brand, Model, Capacity, ApplianceType, Room            string
 	GoogleQuery, GoogleNotice                              string
-	GoogleContacts                                         []googlecontacts.Contact
-	DeviceContacts                                         []deviceContact
-	GoogleSearching                                        bool
-	GoogleSearchGeneration                                 uint64
-	DeviceContactsBusy                                     bool
-	Editing, ApplianceSaved                                bool
-	Saving, PostalLoading                                  bool
+	// NameError/PhoneError hold per-field validation errors (A-10), shown
+	// next to the field with aria-invalid + aria-describedby.
+	NameError, PhoneError   string
+	GoogleContacts          []googlecontacts.Contact
+	DeviceContacts          []deviceContact
+	GoogleSearching         bool
+	GoogleSearchGeneration  uint64
+	DeviceContactsBusy      bool
+	Editing, ApplianceSaved bool
+	Saving, PostalLoading   bool
 }
 
 func newTeamCustomerForm() *teamCustomerForm {
-	return &teamCustomerForm{Name: "", Brand: "LG", Capacity: "12000", ApplianceType: "Split Hi-Wall", Room: "Sala"}
+	return &teamCustomerForm{Name: "", Brand: "LG", Capacity: "12000", ApplianceType: "Split Hi-Wall", Room: ""}
 }
 
 func teamCustomerOption(value, label, current string) app.UI {
@@ -85,14 +88,49 @@ func (p *serviceCatalogPage) teamCustomerDialog() app.UI {
 	if editing {
 		title = "Editar Cliente"
 	}
-	heading := []app.UI{app.H2().Class("auth-dialog__title").Body(app.Text(title))}
+	const dialogID = "team-customer-dialog"
+	heading := []app.UI{app.H2().ID(dialogTitleID(dialogID)).Class("auth-dialog__title").Body(app.Text(title))}
 	if editing {
 		heading = append(heading, app.P().Class("auth-dialog__intro").Body(app.Text("Salva no banco — visível em todas as plataformas")))
 	}
-	return app.Div().Class("auth-backdrop team-customer-backdrop").Body(app.Div().Class("auth-dialog team-customer-dialog").Body(
+	return app.Div().Class("auth-backdrop team-customer-backdrop").OnClick(dialogBackdropClick(p.toggleTeamCustomerForm)).Body(app.Div().Class("auth-dialog team-customer-dialog").ID(dialogID).Role("dialog").Attr("aria-modal", "true").Attr("aria-labelledby", dialogTitleID(dialogID)).TabIndex(-1).OnKeyDown(dialogKeyHandler(dialogID, p.toggleTeamCustomerForm)).Body(
+		&dialogFocusAnchor{dialogID: dialogID},
 		app.Div().Class("auth-dialog__heading").Body(app.Div().Body(heading...), app.Button().Class("auth-close").Type("button").OnClick(p.toggleTeamCustomerForm).Body(app.Text("Fechar"))),
 		p.teamCustomerCreateForm(),
 	))
+}
+
+// validateTeamCustomerForm checks the required customer fields and records
+// one error per field (A-10). It returns the summary notice for
+// teamCustomerNotice, or "" when the form is valid.
+func validateTeamCustomerForm(f *teamCustomerForm) string {
+	f.NameError, f.PhoneError = "", ""
+	if strings.TrimSpace(f.Name) == "" {
+		f.NameError = "Informe o nome do cliente."
+	}
+	if strings.TrimSpace(f.Phone) == "" {
+		f.PhoneError = "Informe o telefone do cliente."
+	}
+	if f.NameError != "" || f.PhoneError != "" {
+		return "Preencha os campos obrigatórios destacados."
+	}
+	return ""
+}
+
+// teamCustomerWantsAppliance reports whether the form asks for a first
+// appliance (A-10): a new customer whose room was filled in. The appliance
+// step is optional — an empty room means "customer only".
+func teamCustomerWantsAppliance(f *teamCustomerForm) bool {
+	return f != nil && !f.Editing && !f.ApplianceSaved && strings.TrimSpace(f.Room) != ""
+}
+
+// teamCustomerSavedMessage is the confirmation shown after saving, naming
+// the appliance only when one was actually saved (A-10).
+func teamCustomerSavedMessage(hasAppliance bool) string {
+	if hasAppliance {
+		return "Cliente e aparelho salvos neste dispositivo e serão sincronizados quando a conexão voltar."
+	}
+	return "Cliente salvo neste dispositivo e será sincronizado quando a conexão voltar."
 }
 
 func (p *serviceCatalogPage) submitTeamCustomer(ctx app.Context, event app.Event) {
@@ -101,14 +139,19 @@ func (p *serviceCatalogPage) submitTeamCustomer(ctx app.Context, event app.Event
 	if f == nil || f.Saving || p.session == nil {
 		return
 	}
-	if strings.TrimSpace(f.Name) == "" || strings.TrimSpace(f.Phone) == "" || !f.Editing && !f.ApplianceSaved && strings.TrimSpace(f.Room) == "" {
-		p.teamCustomerNotice = "Preencha nome e telefone do cliente e o ambiente do primeiro aparelho."
+	if notice := validateTeamCustomerForm(f); notice != "" {
+		p.teamCustomerNotice = notice
 		return
 	}
-	capacity, err := strconv.Atoi(f.Capacity)
-	if err != nil {
-		p.teamCustomerNotice = "Selecione uma capacidade de aparelho válida."
-		return
+	hasAppliance := teamCustomerWantsAppliance(f)
+	capacity := 0
+	if hasAppliance {
+		var err error
+		capacity, err = strconv.Atoi(f.Capacity)
+		if err != nil {
+			p.teamCustomerNotice = "Selecione uma capacidade de aparelho válida."
+			return
+		}
 	}
 	pageURL := app.Window().URL()
 	if pageURL == nil || pageURL.Scheme == "" || pageURL.Host == "" {
@@ -131,7 +174,7 @@ func (p *serviceCatalogPage) submitTeamCustomer(ctx app.Context, event app.Event
 		p.teamDashboard = buildTeamDashboardSummary(p.teamCustomers, p.teamServices, p.teamAppointments, p.teamBudgets, p.teamReturnHistory, p.teamProfile.DefaultReturnMonths, dashboardCivilToday(time.Now()))
 		p.resumeBudgetAfterCustomer(f, customerID, applianceID)
 		p.teamCustomerForm = nil
-		p.teamActionMessage = "Cliente e aparelho salvos neste dispositivo e serão sincronizados quando a conexão voltar."
+		p.teamActionMessage = teamCustomerSavedMessage(hasAppliance)
 		if strings.TrimSpace(f.Email) != "" {
 			p.teamActionMessage += " A conta de acesso não foi criada sem conexão."
 		}
@@ -178,7 +221,7 @@ func (p *serviceCatalogPage) submitTeamCustomer(ctx app.Context, event app.Event
 					p.teamDashboard = buildTeamDashboardSummary(p.teamCustomers, p.teamServices, p.teamAppointments, p.teamBudgets, p.teamReturnHistory, p.teamProfile.DefaultReturnMonths, dashboardCivilToday(time.Now()))
 					p.resumeBudgetAfterCustomer(&form, customerID, applianceID)
 					p.teamCustomerForm = nil
-					p.teamActionMessage = "Cliente e aparelho salvos neste dispositivo e serão sincronizados quando a conexão voltar."
+					p.teamActionMessage = teamCustomerSavedMessage(hasAppliance)
 					if strings.TrimSpace(form.Email) != "" {
 						p.teamActionMessage += " A conta de acesso não foi criada sem conexão."
 					}
@@ -204,7 +247,7 @@ func (p *serviceCatalogPage) submitTeamCustomer(ctx app.Context, event app.Event
 			}
 		}
 		var applianceErr error
-		if !f.ApplianceSaved {
+		if hasAppliance && !f.ApplianceSaved {
 			_, applianceErr = sendTeamJSONResult(ctx, baseURL+"/api/aparelhos", token, http.MethodPost, map[string]any{
 				"id": applianceID, "cliente_id": f.CustomerID, "marca": form.Brand, "modelo": strings.TrimSpace(form.Model),
 				"btus": capacity, "tipo": form.ApplianceType, "ambiente": strings.TrimSpace(form.Room),
@@ -244,7 +287,7 @@ func (p *serviceCatalogPage) submitTeamCustomer(ctx app.Context, event app.Event
 				p.teamDashboard = buildTeamDashboardSummary(p.teamCustomers, p.teamServices, p.teamAppointments, p.teamBudgets, p.teamReturnHistory, p.teamProfile.DefaultReturnMonths, dashboardCivilToday(time.Now()))
 				p.resumeBudgetAfterCustomer(&form, f.CustomerID, applianceID)
 				p.teamCustomerForm = nil
-				p.teamActionMessage = "Cliente e aparelho salvos neste dispositivo e serão sincronizados quando a conexão voltar."
+				p.teamActionMessage = teamCustomerSavedMessage(hasAppliance)
 				if strings.TrimSpace(form.Email) != "" {
 					p.teamActionMessage += " A conta de acesso não foi criada sem conexão."
 				}
@@ -278,6 +321,17 @@ func (p *serviceCatalogPage) submitTeamCustomer(ctx app.Context, event app.Event
 }
 
 func offlineCustomerPayload(customerID, applianceID string, form *teamCustomerForm, capacity int) (map[string]any, map[string]any) {
+	// No appliance when the room was left blank (A-10): the customer is
+	// saved alone, with no "appliances" entry.
+	if strings.TrimSpace(form.Room) == "" {
+		customer := map[string]any{
+			"id": customerID, "nome": strings.TrimSpace(form.Name), "whatsapp": strings.TrimSpace(form.Phone),
+			"endereco": strings.TrimSpace(form.Address), "bairro": strings.TrimSpace(form.Neighborhood),
+			"cidade": strings.TrimSpace(form.City), "estado": strings.TrimSpace(form.State), "observacoes": strings.TrimSpace(form.Notes),
+			"ativo": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
+		}
+		return customer, nil
+	}
 	appliance := map[string]any{
 		"id": applianceID, "cliente_id": customerID, "marca": strings.TrimSpace(form.Brand),
 		"modelo": strings.TrimSpace(form.Model), "btus": capacity, "tipo": form.ApplianceType,
@@ -382,8 +436,30 @@ func (p *serviceCatalogPage) teamCustomerCreateForm() app.UI {
 	if f == nil {
 		return app.Div()
 	}
-	textField := func(label, placeholder string, target *string, inputType string) app.UI {
-		return app.Label().Class("auth-field team-customer-field").Body(app.Text(label), app.Input().Type(inputType).Value(*target).Placeholder(placeholder).OnChange(p.ValueTo(target)))
+	// textField renders a labelled input. required sets aria-required (the
+	// native Required attribute is intentionally not used: the browser
+	// bubble would replace the per-field error below). When err is
+	// non-empty the input is aria-invalid and the message is linked via
+	// aria-describedby; editing the field clears the error (clearErr).
+	textField := func(label, placeholder string, target *string, inputType string, required bool, err, errID string, clearErr *string) app.UI {
+		onChange := p.ValueTo(target)
+		if clearErr != nil {
+			previous := onChange
+			onChange = func(ctx app.Context, event app.Event) {
+				*clearErr = ""
+				previous(ctx, event)
+			}
+		}
+		input := app.Input().Type(inputType).Value(*target).Placeholder(placeholder).OnChange(onChange)
+		if required {
+			input = input.Aria("required", "true")
+		}
+		body := []app.UI{app.Text(label), input}
+		if err != "" {
+			input = input.Aria("invalid", "true").Attr("aria-describedby", errID)
+			body = append(body, app.Span().ID(errID).Class("auth-field__error").Body(app.Text(err)))
+		}
+		return app.Label().Class("auth-field team-customer-field").Body(body...)
 	}
 	capacities := []string{"12000", "7000", "9000", "18000", "24000", "30000", "36000", "48000", "60000"}
 	capacityOptions := make([]app.UI, 0, len(capacities))
@@ -405,16 +481,16 @@ func (p *serviceCatalogPage) teamCustomerCreateForm() app.UI {
 		fields = []app.UI{
 			p.teamDeviceContactsPicker(f),
 			app.Div().Class("team-customer-form-section").Body(app.Span().Class("team-customer-step").Body(app.Text("1")), app.Div().Body(app.H3().Class("team-section__heading-title").Body(app.Text("Dados do cliente")), app.P().Class("team-customer-form-hint").Body(app.Text("Nome, telefone e endereço usados nos atendimentos.")))),
-			app.Div().Class("team-customer-form-grid").Body(textField("Nome Completo *", "Nome do cliente", &f.Name, "text"), textField("WhatsApp / Telefone *", "11999998888", &f.Phone, "tel")),
-			textField("Endereço (Rua, Número, Apto)", "Rua, número e complemento", &f.Address, "text"),
-			app.Div().Class("team-customer-form-grid").Body(textField("Bairro", "Bairro", &f.Neighborhood, "text"), textField("Cidade", "Cidade", &f.City, "text"), textField("Estado", "UF", &f.State, "text")),
+			app.Div().Class("team-customer-form-grid").Body(textField("Nome Completo *", "Nome do cliente", &f.Name, "text", true, f.NameError, "team-customer-name-error", &f.NameError), textField("WhatsApp / Telefone *", "11999998888", &f.Phone, "tel", true, f.PhoneError, "team-customer-phone-error", &f.PhoneError)),
+			textField("Endereço (Rua, Número, Apto)", "Rua, número e complemento", &f.Address, "text", false, "", "", nil),
+			app.Div().Class("team-customer-form-grid").Body(textField("Bairro", "Bairro", &f.Neighborhood, "text", false, "", "", nil), textField("Cidade", "Cidade", &f.City, "text", false, "", "", nil), textField("Estado", "UF", &f.State, "text", false, "", "", nil)),
 			app.Label().Class("auth-field team-customer-field").Body(app.Text("Observações"), app.Textarea().Rows(2).Text(f.Notes).OnChange(p.ValueTo(&f.Notes))),
 		}
 	} else {
 		fields = []app.UI{
 			p.teamDeviceContactsPicker(f),
 			app.Div().Class("team-customer-form-section").Body(app.Span().Class("team-customer-step").Body(app.Text("1")), app.Div().Body(app.H3().Class("team-section__heading-title").Body(app.Text("Dados do cliente")), app.P().Class("team-customer-form-hint").Body(app.Text("Cadastro compartilhado com agenda, ordens e orçamentos.")))),
-			app.Div().Class("team-customer-form-grid").Body(textField("Nome Completo *", "Nome do cliente", &f.Name, "text"), textField("WhatsApp / Telefone *", "11999998888", &f.Phone, "tel")),
+			app.Div().Class("team-customer-form-grid").Body(textField("Nome Completo *", "Nome do cliente", &f.Name, "text", true, f.NameError, "team-customer-name-error", &f.NameError), textField("WhatsApp / Telefone *", "11999998888", &f.Phone, "tel", true, f.PhoneError, "team-customer-phone-error", &f.PhoneError)),
 			app.Label().Class("auth-field team-customer-field").Body(app.Text("CEP (preenche o endereço automático)"), app.Div().Class("auth-cep-input-wrap").Body(
 				app.Input().Type("text").Attr("inputmode", "numeric").Value(f.PostalCode).Placeholder("29060-270").OnInput(p.setTeamCustomerPostalCode),
 				func() app.UI {
@@ -426,29 +502,38 @@ func (p *serviceCatalogPage) teamCustomerCreateForm() app.UI {
 			)),
 			cepSearchFeedback(f.PostalMessage),
 			cepAddressSuggestion(f.PostalSuggestion, p.selectTeamCustomerPostalSuggestion),
-			textField("Endereço", "Rua, número e complemento", &f.Address, "text"),
-			app.Div().Class("team-customer-form-grid").Body(textField("Bairro", "Bairro", &f.Neighborhood, "text"), textField("Cidade", "Cidade", &f.City, "text"), textField("Estado", "UF", &f.State, "text")),
+			textField("Endereço", "Rua, número e complemento", &f.Address, "text", false, "", "", nil),
+			app.Div().Class("team-customer-form-grid").Body(textField("Bairro", "Bairro", &f.Neighborhood, "text", false, "", "", nil), textField("Cidade", "Cidade", &f.City, "text", false, "", "", nil), textField("Estado", "UF", &f.State, "text", false, "", "", nil)),
 			app.Label().Class("auth-field team-customer-field").Body(app.Text("Observações"), app.Textarea().Rows(2).Text(f.Notes).Placeholder("Preferências ou informações úteis no atendimento").OnChange(p.ValueTo(&f.Notes))),
 		}
 		fields = append(fields,
-			app.Div().Class("team-customer-form-section").Body(app.Span().Class("team-customer-step").Body(app.Text("2")), app.Div().Body(app.H3().Class("team-section__heading-title").Body(app.Text("Primeiro aparelho")), app.P().Class("team-customer-form-hint").Body(app.Text("Você poderá cadastrar outros aparelhos depois.")))),
+			app.Div().Class("team-customer-form-section").Body(app.Span().Class("team-customer-step").Body(app.Text("2")), app.Div().Body(app.H3().Class("team-section__heading-title").Body(app.Text("Primeiro aparelho (opcional)")), app.P().Class("team-customer-form-hint").Body(app.Text("Preencha o ambiente para incluir o aparelho agora. Sem ambiente, só o cliente é cadastrado — você poderá cadastrar aparelhos depois.")))),
 			app.Div().Class("team-customer-form-grid").Body(
 				app.Label().Class("auth-field team-customer-field").Body(app.Text("Marca"), app.Select().Attr("value", f.Brand).OnChange(p.ValueTo(&f.Brand)).Body(brandOptions...)),
-				textField("Modelo (opcional)", "Modelo do aparelho", &f.Model, "text"),
+				textField("Modelo (opcional)", "Modelo do aparelho", &f.Model, "text", false, "", "", nil),
 				app.Label().Class("auth-field team-customer-field").Body(app.Text("Capacidade"), app.Select().Attr("value", f.Capacity).OnChange(p.ValueTo(&f.Capacity)).Body(capacityOptions...)),
 				app.Label().Class("auth-field team-customer-field").Body(app.Text("Tipo"), app.Select().Attr("value", f.ApplianceType).OnChange(p.ValueTo(&f.ApplianceType)).Body(typeOptions...)),
-				textField("Ambiente / Cômodo *", "Sala, Quarto, Consultório", &f.Room, "text"),
+				textField("Ambiente / Cômodo (opcional)", "Sala, Quarto, Consultório", &f.Room, "text", false, "", "", nil),
 			),
 			app.Div().Class("team-customer-form-section team-customer-form-section--optional").Body(app.Span().Class("team-customer-step").Body(app.Text("3")), app.Div().Body(app.H3().Class("team-section__heading-title").Body(app.Text("Acesso do cliente ao app")), app.P().Class("team-customer-form-hint").Body(app.Text("Opcional. Deixe em branco para criar somente o cadastro.")))),
-			textField("E-mail do Cliente", "cliente@email.com", &f.Email, "email"),
-			textField("Senha inicial (opcional)", "Em branco gera uma senha temporária aleatória", &f.Password, "password"),
+			textField("E-mail do Cliente", "cliente@email.com", &f.Email, "email", false, "", "", nil),
+			textField("Senha inicial (opcional)", "Em branco gera uma senha temporária aleatória", &f.Password, "password", false, "", "", nil),
 		)
 	}
+	saveButton := app.Button().Class("auth-submit").Type("submit").Disabled(f.Saving).Body(app.Text(teamCustomerSaveLabel(f)))
 	fields = append(fields, app.Div().Class("portal-budget__actions").Body(
 		app.Button().Class("auth-link").Type("button").Disabled(f.Saving).OnClick(p.toggleTeamCustomerForm).Body(app.Text("Cancelar")),
-		app.Button().Class("auth-submit").Type("submit").Disabled(f.Saving).Body(app.Text(teamCustomerSaveLabel(f))),
+		saveButton,
 	))
-	return app.Form().Class("auth-form team-customer-form").OnSubmit(p.submitTeamCustomer).Body(fields...)
+	if f.Saving {
+		saveButton.Attr("aria-describedby", "team-customer-save-hint")
+		fields = append(fields, disabledReasonHint("team-customer-save-hint", "Salvando cliente...", true))
+	}
+	form := app.Form().Class("auth-form team-customer-form").OnSubmit(p.submitTeamCustomer).Body(fields...)
+	if f.Saving {
+		form.Attr("aria-busy", "true")
+	}
+	return form
 }
 
 func teamCustomerSaveLabel(f *teamCustomerForm) string {
@@ -456,7 +541,7 @@ func teamCustomerSaveLabel(f *teamCustomerForm) string {
 		if f.Saving {
 			return "Salvando..."
 		}
-		return "Salvar no Banco"
+		return "Salvar cliente"
 	}
 	if f != nil && f.Saving {
 		return "Salvando..."

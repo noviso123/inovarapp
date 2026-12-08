@@ -12,6 +12,39 @@ import (
 	"inovarapp/core/domain"
 )
 
+func TestCustomersListRejectsCustomerRoleBeforeAnyDataRead(t *testing.T) {
+	// D-03 (defesa em profundidade): o cadastro de clientes é exclusivo da
+	// equipe. Um chamador CLIENTE deve ser rejeitado no portão de papel,
+	// antes de qualquer leitura em customers/air_conditioners — sem isso,
+	// a listagem com select=* devolveria o cadastro inteiro (o RLS seria
+	// a única fronteira). O portal do cliente tem o seu próprio filtro
+	// cliente_id (customer_portal.go, já coberto por teste).
+	dataRead := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth/v1/user":
+			_, _ = io.WriteString(w, `{"id":"client-1"}`)
+		case "/rest/v1/profiles":
+			_, _ = io.WriteString(w, `[{"id":"client-1","tipo":"CLIENTE"}]`)
+		default:
+			dataRead = true
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	client, err := supabase.New(supabase.Config{URL: server.URL, AnonKey: "anon", ServiceRoleKey: "service", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/clientes", nil)
+	req.Header.Set("Authorization", "Bearer client-token")
+	res := httptest.NewRecorder()
+	(CustomersHandler{Supabase: client}).ServeHTTP(res, req)
+	if res.Code != http.StatusForbidden || dataRead {
+		t.Fatalf("status=%d dataRead=%v body=%s", res.Code, dataRead, res.Body.String())
+	}
+}
+
 func TestCustomersListUsesCallerJWTAndJoinsAppliances(t *testing.T) {
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -22,7 +55,7 @@ func TestCustomersListUsesCallerJWTAndJoinsAppliances(t *testing.T) {
 			_, _ = io.WriteString(w, `[{"id":"staff-1","tipo":"ADMIN"}]`)
 		case "/rest/v1/customers":
 			calls++
-			if r.Header.Get("Authorization") != "Bearer staff-token" || r.URL.Query().Get("order") != "nome.asc" {
+			if r.Header.Get("Authorization") != "Bearer staff-token" || r.URL.Query().Get("order") != "nome.asc,id.asc" {
 				t.Errorf("customer request auth=%q query=%s", r.Header.Get("Authorization"), r.URL.RawQuery)
 			}
 			_, _ = io.WriteString(w, `[{"id":"c1","nome":"João"},{"id":"c2","nome":"Ana"}]`)
@@ -130,7 +163,7 @@ func TestTeamBudgetsUsesCallerJWTAndRestrictsRole(t *testing.T) {
 				_, _ = io.WriteString(w, `[{"id":"staff-1","tipo":"`+tc.role+`"}]`)
 			case "/rest/v1/budgets":
 				budgetCalls++
-				if r.Header.Get("Authorization") != "Bearer staff-token" || r.URL.Query().Get("order") != "created_at.desc" {
+				if r.Header.Get("Authorization") != "Bearer staff-token" || r.URL.Query().Get("order") != "created_at.desc,id.asc" {
 					t.Errorf("budget request auth=%q query=%s", r.Header.Get("Authorization"), r.URL.RawQuery)
 				}
 				_, _ = io.WriteString(w, `[{"id":"b1","cliente_id":"c1","data":"2026-10-01","validade":"2026-10-15","valor_total":125,"status":"APROVADO","descricao":"{\"items\":[{\"id\":\"1\",\"description\":\"Limpeza de Ar\",\"quantity\":1,\"unitPrice\":125,\"totalPrice\":125,\"category\":\"servico\"}],\"service_id\":\"s1\"}"}]`)

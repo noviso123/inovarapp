@@ -12,9 +12,13 @@ import (
 	"github.com/maxence-charriere/go-app/v11/pkg/app"
 )
 
-func selectAndRestoreTeamBackup(ctx app.Context, endpoint, token string) (string, error) {
+// selectTeamBackupFile opens the file picker and reads the chosen backup
+// as text (A-17). It returns the content so the page can ask for
+// confirmation in its own dialog before anything is uploaded — the native
+// window.confirm() call used to sit between selection and upload here.
+func selectTeamBackupFile() (string, error) {
 	type result struct {
-		message string
+		content string
 		err     error
 	}
 	resultChannel := make(chan result, 1)
@@ -26,12 +30,12 @@ func selectAndRestoreTeamBackup(ctx app.Context, endpoint, token string) (string
 	document.Get("body").Call("appendChild", input)
 	var change, cancel js.Func
 	finished := false
-	finish := func(message string, err error) {
+	finish := func(content string, err error) {
 		if finished {
 			return
 		}
 		finished = true
-		resultChannel <- result{message, err}
+		resultChannel <- result{content, err}
 		input.Call("remove")
 		change.Release()
 		cancel.Release()
@@ -52,10 +56,6 @@ func selectAndRestoreTeamBackup(ctx app.Context, endpoint, token string) (string
 			finish("", errors.New("O arquivo excede o limite de 32 MB."))
 			return nil
 		}
-		if !js.Global().Call("confirm", "Restaurar este backup? Os registros com o mesmo ID serão atualizados; os demais serão adicionados. Nenhum registro será excluído.").Bool() {
-			finish("", errors.New("Restauração cancelada."))
-			return nil
-		}
 		reader := js.Global().Get("FileReader").New()
 		var onLoad, onError js.Func
 		onError = js.FuncOf(func(this js.Value, args []js.Value) any {
@@ -65,39 +65,7 @@ func selectAndRestoreTeamBackup(ctx app.Context, endpoint, token string) (string
 			return nil
 		})
 		onLoad = js.FuncOf(func(this js.Value, args []js.Value) any {
-			options := js.Global().Get("Object").New()
-			options.Set("method", http.MethodPost)
-			headers := js.Global().Get("Headers").New()
-			headers.Call("set", "Authorization", "Bearer "+token)
-			headers.Call("set", "Content-Type", "application/json")
-			options.Set("headers", headers)
-			options.Set("body", reader.Get("result").String())
-			var onResponse, onFetchError js.Func
-			onResponse = js.FuncOf(func(this js.Value, args []js.Value) any {
-				response := args[0]
-				var onText js.Func
-				onText = js.FuncOf(func(this js.Value, textArgs []js.Value) any {
-					text := textArgs[0].String()
-					if !response.Get("ok").Bool() {
-						finish("", fmt.Errorf("Falha na restauração: %s", text))
-					} else {
-						finish("Restauração concluída. Atualize a tela para conferir os dados.", nil)
-					}
-					onText.Release()
-					onResponse.Release()
-					onFetchError.Release()
-					return nil
-				})
-				response.Call("text").Call("then", onText)
-				return nil
-			})
-			onFetchError = js.FuncOf(func(this js.Value, args []js.Value) any {
-				finish("", errors.New("Falha de rede durante a restauração. Você pode reenviar o mesmo backup."))
-				onResponse.Release()
-				onFetchError.Release()
-				return nil
-			})
-			js.Global().Call("fetch", endpoint, options).Call("then", onResponse).Call("catch", onFetchError)
+			finish(reader.Get("result").String(), nil)
 			onLoad.Release()
 			onError.Release()
 			return nil
@@ -109,6 +77,51 @@ func selectAndRestoreTeamBackup(ctx app.Context, endpoint, token string) (string
 	})
 	input.Call("addEventListener", "change", change)
 	input.Call("click")
+	resultValue := <-resultChannel
+	return resultValue.content, resultValue.err
+}
+
+// uploadTeamBackupContent sends the already-confirmed backup content to the
+// API (A-17). It runs only after the user confirms in the app's own dialog.
+func uploadTeamBackupContent(endpoint, token, content string) (string, error) {
+	type result struct {
+		message string
+		err     error
+	}
+	resultChannel := make(chan result, 1)
+	options := js.Global().Get("Object").New()
+	options.Set("method", http.MethodPost)
+	headers := js.Global().Get("Headers").New()
+	headers.Call("set", "Authorization", "Bearer "+token)
+	headers.Call("set", "Content-Type", "application/json")
+	options.Set("headers", headers)
+	options.Set("body", content)
+	var onResponse, onFetchError js.Func
+	onResponse = js.FuncOf(func(this js.Value, args []js.Value) any {
+		response := args[0]
+		var onText js.Func
+		onText = js.FuncOf(func(this js.Value, textArgs []js.Value) any {
+			text := textArgs[0].String()
+			if !response.Get("ok").Bool() {
+				resultChannel <- result{"", fmt.Errorf("Falha na restauração: %s", text)}
+			} else {
+				resultChannel <- result{"Restauração concluída. Atualize a tela para conferir os dados.", nil}
+			}
+			onText.Release()
+			onResponse.Release()
+			onFetchError.Release()
+			return nil
+		})
+		response.Call("text").Call("then", onText)
+		return nil
+	})
+	onFetchError = js.FuncOf(func(this js.Value, args []js.Value) any {
+		resultChannel <- result{"", errors.New("Falha de rede durante a restauração. Você pode reenviar o mesmo backup.")}
+		onResponse.Release()
+		onFetchError.Release()
+		return nil
+	})
+	js.Global().Call("fetch", endpoint, options).Call("then", onResponse).Call("catch", onFetchError)
 	resultValue := <-resultChannel
 	return strings.TrimSpace(resultValue.message), resultValue.err
 }

@@ -172,7 +172,7 @@ func (p *serviceCatalogPage) teamMessageCenter() app.UI {
 		}
 		content = append(content, app.Div().Class("team-messages__interval").Body(
 			app.Span().Body(app.Text("⏰ Lembrete de ciclo vencido: reenviar a cada")),
-			app.Input().Type("number").Attr("min", "1").Attr("max", "180").Value(p.teamMessageInterval).Placeholder(fmt.Sprint(interval)).OnChange(p.ValueTo(&p.teamMessageInterval)),
+			app.Input().Type("number").Attr("min", "1").Attr("max", "180").Attr("aria-label", "Intervalo do lembrete de ciclo vencido, em dias").Value(p.teamMessageInterval).Placeholder(fmt.Sprint(interval)).OnChange(p.ValueTo(&p.teamMessageInterval)),
 			app.Span().Body(app.Text("dias")),
 			app.Button().Class("auth-submit").Type("button").Disabled(p.teamMessageSaving).OnClick(p.saveTeamReminderInterval).Body(app.Text("Salvar")),
 		))

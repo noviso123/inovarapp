@@ -48,7 +48,7 @@ func teamCustomerBudgetPanel(budgets []domain.BudgetEstimate, customerID string)
 				icon, color = "✕", "portal-section__intro"
 			}
 			items = append(items, app.Div().Class("portal-service__heading").Body(
-				app.Span().Class(color).Body(app.Text(icon+" "+description)),
+				app.Span().Class(color).Body(app.Span().Attr("aria-hidden", "true").Body(app.Text(icon+" ")), app.Text(description)),
 				app.Strong().Class(color).Body(app.Text("R$ "+strconv.FormatFloat(budget.FinalValue, 'f', 2, 64))),
 			))
 		}

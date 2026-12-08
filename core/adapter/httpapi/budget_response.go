@@ -109,7 +109,7 @@ func (h BudgetResponseHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		case errors.Is(err, domain.ErrBudgetNotOwned):
 			writeAccountJSON(w, http.StatusForbidden, accountResponse{Error: "Este orçamento não pertence ao seu cadastro"})
 		case errors.Is(err, domain.ErrBudgetSignatureRequired):
-			writeAccountJSON(w, http.StatusBadRequest, accountResponse{Error: "Assinatura digital obrigatoria para aprovacao pelo cliente"})
+			writeAccountJSON(w, http.StatusBadRequest, accountResponse{Error: "Assinatura desenhada obrigatoria para aprovacao pelo cliente"})
 		case errors.Is(err, domain.ErrBudgetAlreadyAnswered):
 			writeAccountJSON(w, http.StatusConflict, accountResponse{Error: "Este orçamento já foi " + strings.ToLower(budget.Status)})
 		default:
@@ -251,10 +251,18 @@ func (h BudgetResponseHandler) readBudget(ctx context.Context, budgetID string, 
 }
 
 func (h BudgetResponseHandler) callerCustomerID(ctx context.Context, caller supabase.Caller) (string, error) {
+	return callerCustomerIDFor(ctx, h.Supabase, caller)
+}
+
+// callerCustomerIDFor returns the customers.id linked to the caller's auth
+// profile, or "" when the caller has no (or no single) customer record. It is
+// the ownership check behind the customer PDF download (F-07): RLS already
+// filters the read, this rejects a row that is visible but not theirs.
+func callerCustomerIDFor(ctx context.Context, client *supabase.Client, caller supabase.Caller) (string, error) {
 	query := url.Values{}
 	query.Set("profile_id", "eq."+caller.UserID)
 	query.Set("select", "id")
-	result, err := h.Supabase.UserRequest(ctx, caller.Token, "/rest/v1/customers?"+query.Encode(), supabase.RequestOptions{Method: http.MethodGet})
+	result, err := client.UserRequest(ctx, caller.Token, "/rest/v1/customers?"+query.Encode(), supabase.RequestOptions{Method: http.MethodGet})
 	if err != nil {
 		return "", err
 	}
@@ -289,11 +297,11 @@ func (h BudgetResponseHandler) notifyBudgetResponse(ctx context.Context, action 
 			values["valor"] = "R$ " + strconv.FormatFloat(total, 'f', 2, 64)
 		}
 	}
-	technicalKey, technicalMessage := "orcamento_recusado_tecnico", "⚠️ *Orçamento recusado.*\n\nO cliente *{{cliente}}* recusou a proposta.\n\n— InovarApp"
+	technicalKey := "orcamento_recusado_tecnico"
 	if action == "APROVAR" {
-		technicalKey, technicalMessage = "orcamento_aprovado_tecnico", "✅ *Orçamento aprovado e assinado!*\n\nO cliente *{{cliente}}* aprovou a proposta (assinatura registrada). Hora de agendar o serviço!\n\n— InovarApp"
+		technicalKey = "orcamento_aprovado_tecnico"
 	}
-	technicalMessage = expandAccountMessage(config.Messages, technicalKey, technicalMessage, values)
+	technicalMessage := expandAccountMessage(config.Messages, technicalKey, values)
 	queued := false
 	if config.Phone != "" {
 		queued = h.enqueueBudgetResponse(ctx, "orcamento-resposta:"+budget.ID+":"+string(action)+":equipe", "orcamento_resposta_equipe", config.Phone, technicalMessage, budget.ID) == nil
@@ -310,8 +318,7 @@ func (h BudgetResponseHandler) notifyBudgetResponse(ctx context.Context, action 
 		if json.Unmarshal(result.Body, &customers) != nil || len(customers) == 0 || customers[0].WhatsApp == "" {
 			return queued
 		}
-		message := expandAccountMessage(config.Messages, "orcamento_aprovado_cliente",
-			"✅ *Recebemos sua aprovação*, {{cliente}}!\n\nProposta nº {{numero}} ({{valor}}) confirmada com assinatura digital.\n\nNossa equipe vai entrar em contato para agendar o serviço. Qualquer dúvida, chame por aqui! ❄️\n\n*{{empresa}}*", values)
+		message := expandAccountMessage(config.Messages, "orcamento_aprovado_cliente", values)
 		if h.enqueueBudgetResponse(ctx, "orcamento-resposta:"+budget.ID+":"+string(action)+":cliente", "orcamento_resposta_cliente", customers[0].WhatsApp, message, budget.ID) == nil {
 			queued = true
 		}
@@ -338,12 +345,6 @@ func (h BudgetResponseHandler) readResponseConfig(ctx context.Context) budgetRes
 	return config
 }
 
-func (h BudgetResponseHandler) sendBudgetWhatsApp(ctx context.Context, config whatsapp.Config, phone, message string) error {
-	sendContext, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	return h.WhatsApp.SendText(sendContext, config, phone, message)
-}
-
 func (h BudgetResponseHandler) now() time.Time {
 	if h.Now != nil {
 		return h.Now()
@@ -359,10 +360,15 @@ func metadataString(metadata budgetResponseMetadata, key, fallback string) strin
 	return fallback
 }
 
-func expandAccountMessage(messages map[string]string, key, fallback string, values map[string]string) string {
+// expandAccountMessage resolve o template (mensagem personalizada primeiro,
+// padrão estático depois) e aplica os valores (W-05). Os textos fixos que
+// viviam aqui como fallback duplicavam os padrões de whatsapp_templates.go
+// e já estavam defasados (sem nº/empresa/app) — o fallback não existe mais:
+// chave desconhecida resolve para "" e o chamador decide o que fazer.
+func expandAccountMessage(messages map[string]string, key string, values map[string]string) string {
 	message := domain.ResolveWhatsAppTemplate(messages, key)
 	if message == "" {
-		message = fallback
+		return ""
 	}
 	return domain.ApplyWhatsAppPlaceholders(message, values)
 }

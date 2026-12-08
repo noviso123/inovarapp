@@ -20,7 +20,11 @@ cliente, 100% sincronizados com o banco Supabase (PostgreSQL + Auth + RLS).
 
 ## 3. Banco (Supabase ycpswioserctavijhnre)
 profiles, customers, technicians, air_conditioners, services, appointments,
-budgets, service_history — com triggers (novo usuário → perfil+cadastro),
+budgets, service_history — com triggers (novo usuário → perfil+cadastro;
+definição versionada em
+`supabase/migrations/20261208_handle_new_user_trigger.sql` — a existência do
+trigger em `auth.users` não é verificável pelo baseline e deve ser conferida
+no painel, ver `supabase/migrations/README.md` D-06),
 número automático de orçamento, updated_at automático e funções auxiliares.
 Documentos (OS/orçamentos em PDF) no Storage privado com links assinados.
 
@@ -38,8 +42,11 @@ Documentos (OS/orçamentos em PDF) no Storage privado com links assinados.
 - **Clientes:** cadastrar (com **criação automática de conta de acesso** — senha
   temporária aleatória e única por cliente, expira em 7 dias — P1-1), **editar**, excluir; ficha técnica de aparelhos com edição
   sincronizada; ligar e WhatsApp.
-- **Chamados:** solicitações dos clientes em tempo real — **Agendar Serviço**
+- **Chamados:** solicitações dos clientes com atualização por polling de
+  45 s (portal) e de 1 min (fila WhatsApp da equipe) — **Agendar Serviço**
   (data + hora, cria agenda e avisa o cliente no WhatsApp), concluir, excluir.
+  A lista é carregada ao abrir a tela e atualizada nas ações; não há
+  atualização automática em tempo real (o app não usa Supabase Realtime).
 - **Histórico de OS:** todas as OS do banco com garantias; excluir.
 - **Configurações:** perfil (Gabriel), empresa (Inovar Refrigeração), **PIX**,
   preços padrão, **assinatura do técnico** (sai na OS), **tipos de serviços
@@ -52,7 +59,7 @@ Documentos (OS/orçamentos em PDF) no Storage privado com links assinados.
 - Meus Aparelhos (cadastrar/editar), Solicitar Atendimento (todos os tipos),
   **Meus Orçamentos** (aprovar **assinando com o dedo/mouse** ou recusar),
   Minhas OS com status e garantias, alerta automático de manutenção preventiva,
-  alterar senha, meus dados, notificações em tempo real.
+  alterar senha, meus dados, notificações por polling de 45 s (não Realtime).
 
 ## 6. Comunicação Automática
 | Evento | Canal |
