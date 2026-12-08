@@ -1,3 +1,12 @@
+# Gera public/downloads/ a partir dos binários já compilados LOCALMENTE.
+# Caminho de reativação dos downloads (P0-1, 08/12/2026): os binários nunca
+# foram publicados — não há Release no GitHub nem artefato no Git. Antes de
+# rodar este script, gere o instalador/ZIP Windows em dist/desktop
+# (scripts/package-desktop.ps1) e o APK em
+# android/app/build/outputs/apk/release (scripts/build-android-release.ps1).
+# Este script copia os 3 binários para public/downloads/, regenera
+# release.json e SHA256SUMS.txt; depois restaure os botões em
+# public/downloads/index.html e valide cada URL com 200 ao vivo.
 $ErrorActionPreference = 'Stop'
 $workspace = Split-Path -Parent $PSScriptRoot
 $downloads = Join-Path $workspace 'public/downloads'
