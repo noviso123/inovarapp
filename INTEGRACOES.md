@@ -95,3 +95,19 @@ Regras (auditoria de 2026-12-08, evidência por arquivo:linha no relatório de o
    "Conectar com Google"; depois remover `EMAIL_GMAIL_PASS` da Vercel e revogar a senha de app no Google.
 7. **Rotação da chave secreta do Supabase (usuário):** a secret key apareceu em screenshots em
    2026-12-08 — girar em Supabase → Settings → API Keys após o deploy.
+8. **Logo do projeto na Vercel — L-11 (só no painel; a API da Vercel não expõe campo de logo,
+   não é verificável em código nem por deploy).** Vercel → projeto `inovarapp` → Settings →
+   General → secção do nome/logo do projeto → subir
+   `core/ui/webapp/static/web/icon-512.png` (512×512, floco amarelo sobre `#0B2D4E`, a
+   mesma marca do favicon/OG/manifest). Não precisa redeploy (é metadado do projeto, não
+   do deploy). Conferência: o logo passa a aparecer no dashboard da Vercel e nos
+   e-mails/notificações do projeto.
+9. **URLs e proteção de preview — O-15 (decisões; `vercel.json` é JSON estrito e não aceita
+   comentários).** `cleanUrls` e `trailingSlash` ficam DESLIGADOS (padrão): o único caminho
+   com barra final é `/downloads/` (redirect 301 explícito em `vercel.json`, travado por
+   teste em `api/go_test.go`); `trailingSlash: true` global redirecionaria `/d/:code` e
+   `/api/*` e quebraria os rewrites; `cleanUrls: true` criaria variantes duplicadas de
+   `/termos.html` e `/privacidade.html` (linkadas com `.html` no sitemap e no canonical)
+   sem benefício. **Proteção de preview (painel):** Vercel → projeto `inovarapp` →
+   Settings → Deployment Protection → Vercel Authentication (exige login para ver
+   deployments de preview; a produção continua pública). Não precisa redeploy.
