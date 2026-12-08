@@ -1,6 +1,7 @@
 package webapp
 
 import (
+	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -77,10 +78,8 @@ type serviceCatalogPage struct {
 	teamWhatsAppQueueLoaded           bool
 	teamWhatsAppQueueUpdatedAt        string
 	teamWhatsAppQueueRefreshScheduled bool
-	teamQRCodeMode                    string
 	teamQRCodePhone                   string
 	teamQRCodeMessage                 string
-	teamQRCodeCustom                  string
 	teamQRCodePayload                 string
 	teamQRCodePNG                     string
 	teamQRCodeDownload                string
@@ -175,9 +174,6 @@ type serviceCatalogPage struct {
 	teamSettingsForm                  *teamSettingsForm
 	teamSettingsSaving                bool
 	teamSettingsNotice                string
-	teamEmailUsername                 string
-	teamEmailPassword                 string
-	teamEmailPasswordSaved            bool
 	teamEmailGoogleConnected          bool
 	teamEmailGoogleReady              bool
 	teamEmailGoogleAccount            string
@@ -412,6 +408,28 @@ func NewAPIHandler() http.Handler {
 }
 
 func registerAPIHandlers(mux *http.ServeMux) {
+	// Endpoints de observabilidade: não tocam no Supabase nem em nenhum
+	// serviço externo, então respondem mesmo com o banco fora do ar. A
+	// versão é a mesma do shell PWA (hash do bundle + APP_VERSION); o
+	// commit vem de VERCEL_GIT_COMMIT_SHA quando disponível e nunca é
+	// inventado — sem ele, o campo é omitido.
+	appVersion := frontendAssetVersion(webRoot(), configuredValue("APP_VERSION"))
+	appCommit := configuredValue("VERCEL_GIT_COMMIT_SHA")
+	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writeAPIJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "Método não permitido"})
+			return
+		}
+		writeAPIJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	mux.HandleFunc("/api/version", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writeAPIJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "Método não permitido"})
+			return
+		}
+		writeAPIJSON(w, http.StatusOK, apiVersionResponse{Version: appVersion, Commit: appCommit})
+	})
+
 	accountsClient, _ := serverSupabaseClient()
 	webPushSender := webpush.Sender{PublicKey: configuredValue("VAPID_PUBLIC_KEY"), PrivateKey: configuredValue("VAPID_PRIVATE_KEY"), Subject: configuredValue("VAPID_SUBJECT")}
 	androidPushSender, iosPushSender := configuredNativePushSenders()
@@ -493,6 +511,20 @@ func registerAPIHandlers(mux *http.ServeMux) {
 
 }
 
+// apiVersionResponse é o corpo de /api/version. Commit vazio é omitido
+// (a Vercel só injeta VERCEL_GIT_COMMIT_SHA no deploy; localmente ele não
+// existe e nenhum SHA é inventado).
+type apiVersionResponse struct {
+	Version string `json:"version"`
+	Commit  string `json:"commit,omitempty"`
+}
+
+func writeAPIJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
 func serverListenAddress() string {
 	port := strings.TrimSpace(configuredValue("PORT"))
 	if port == "" {
@@ -518,26 +550,65 @@ func RunBrowser() {
 func newAppHandler() *app.Handler {
 	appVersion := frontendAssetVersion(webRoot(), configuredValue("APP_VERSION"))
 	resources := newPWAResources(webRoot(), appVersion)
+	// Domínio canônico do site (sem esquema): usado para og:url, og:image,
+	// canonical e JSON-LD. Sem domínio customizado, é o domínio Vercel.
+	// Sobrescrever com APP_DOMAIN se um domínio próprio for configurado.
+	domain := configuredValue("APP_DOMAIN")
+	if domain == "" {
+		domain = "inovarapp.vercel.app"
+	}
+	// JSON-LD da organização (logo nas buscas): a marca já existe no repo
+	// (favicon.svg / icon-512.png — floco amarelo sobre #0B2D4E); nenhum
+	// logo novo foi desenhado. A URL do logo é absoluta e servida pelo app.
+	organizationJSONLD := `<script type="application/ld+json">{"@context":"https://schema.org","@type":"Organization","name":"Inovar Refrigeração","url":"https://` + domain + `/","logo":"https://` + domain + `/web/icon-512.png","description":"Portal técnico e do cliente da Inovar Refrigeração: serviços, orçamentos com assinatura digital, histórico e garantias."}</script>`
+	// Vercel Web Analytics + Speed Insights (Hobby: 50.000 eventos/mês
+	// e 10.000 eventos/30 dias). Os scripts vão em RawHeaders, NÃO em
+	// Scripts: o go-app inclui Scripts no pré-cache do service worker
+	// (cache.addAll), e enquanto os produtos não estiverem habilitados
+	// nas Settings do projeto Vercel a Vercel responde 404 nesses
+	// caminhos — um 404 faz a instalação do worker falhar e o offline/
+	// PWA fica quebrado até o próximo deploy. Em RawHeaders os scripts
+	// carregam com defer normalmente, sem entrar no pré-cache e sem
+	// depender da ordem entre deploy e habilitação no painel. Os scripts
+	// sozinhos não coletam nada — habilitar os dois produtos no painel
+	// continua necessário (ação no painel, sem redeploy obrigatório).
+	vercelAnalyticsScripts := `<script src="/_vercel/insights/script.js" defer></script>` + "\n" + `<script src="/_vercel/speed-insights/script.js" defer></script>`
 	return &app.Handler{
 		Name:      "InovarApp • Inovar Refrigeração",
 		ShortName: "InovarApp",
 		Icon: app.Icon{
-			Default:  "/web/icon-192.png",
-			Large:    "/web/icon-512.png",
-			SVG:      "/web/favicon.svg",
-			Maskable: "/web/icon-512.png",
+			Default: "/web/icon-192.png",
+			Large:   "/web/icon-512.png",
+			SVG:     "/web/favicon.svg",
+			// O go-app usa Icon.Maskable tanto para o "purpose: maskable" do
+			// manifest gerado quanto para o link apple-touch-icon. Apontar
+			// para o 180×180 opaco deixa o link iOS correto; o manifest
+			// servido em produção é o público (public/manifest.webmanifest),
+			// que declara o icon-512-maskable.png dedicado como maskable.
+			Maskable: "/web/apple-touch-icon.png",
 		},
-		Title:              "InovarApp • Inovar Refrigeração",
-		Description:        "Portal técnico e do cliente da Inovar: serviços, orçamentos com assinatura digital, histórico e garantias.",
-		Author:             "Inovar Refrigeração",
-		Lang:               "pt-BR",
-		ThemeColor:         "#0B2D4E",
-		BackgroundColor:    "#0b1329",
-		LoadingLabel:       "Carregando InovarApp…",
-		WasmContentLength:  webAssemblyContentLength(),
-		Styles:             []string{resources.Resolve("/web/inovar.css")},
-		Scripts:            []string{"/web/clean-auth-query.js"},
-		CacheableResources: []string{"/web/apple-touch-icon.png", "/web/favicon.svg", resources.Resolve("/web/app.wasm")},
+		Title:       "InovarApp • Inovar Refrigeração",
+		Description: "Portal técnico e do cliente da Inovar: serviços, orçamentos com assinatura digital, histórico e garantias.",
+		Author:      "Inovar Refrigeração",
+		// Domain/Image preenchem og:url e og:image (antes ficavam
+		// literalmente "https://" porque Domain e Image eram vazios).
+		Domain:            domain,
+		Image:             "/web/icon-512.png",
+		Lang:              "pt-BR",
+		ThemeColor:        "#0B2D4E",
+		RawHeaders:        []string{organizationJSONLD, vercelAnalyticsScripts},
+		BackgroundColor:   "#0B2D4E",
+		LoadingLabel:      "Carregando InovarApp…",
+		WasmContentLength: webAssemblyContentLength(),
+		Styles:            []string{resources.Resolve("/web/inovar.css")},
+		Scripts: []string{
+			"/web/clean-auth-query.js",
+		},
+		// O go-app já pré-caching /web/app.wasm por padrão no worker
+		// (makeAppWorkerJS); listá-lo aqui também duplicava a entrada no
+		// resourcesToCache (a versão com ?v= do Resolve não deduplicava
+		// com a sem query). Os demais recursos continuam explícitos.
+		CacheableResources: []string{"/web/apple-touch-icon.png", "/web/favicon.svg", "/web/icon-512-maskable.png"},
 		Version:            appVersion,
 		StartURL:           "/",
 		Resources:          resources,

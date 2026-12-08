@@ -120,4 +120,3 @@ func dotenvScalar(value string) string {
 	}
 	return value
 }
-

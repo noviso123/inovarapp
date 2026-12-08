@@ -15,13 +15,7 @@ import (
 	"inovarapp/core/domain"
 )
 
-const (
-	teamQRCodeContact  = "contato"
-	teamQRCodeWhatsApp = "whatsapp"
-	teamQRCodeSite     = "site"
-	teamQRCodeCustom   = "personalizado"
-	teamQRCodeSiteURL  = "https://inovarapp.vercel.app/"
-)
+const teamQRCodeWhatsAppFilename = "inovarapp-qr-whatsapp"
 
 func (p *serviceCatalogPage) canUseTeamQRCode() bool {
 	return p != nil && p.caller != nil && (p.caller.Role == domain.RoleAdmin || p.caller.Role == domain.RoleTechnician)
@@ -31,12 +25,10 @@ func (p *serviceCatalogPage) teamQRCodePanel() app.UI {
 	if !p.canUseTeamQRCode() {
 		return app.Div()
 	}
-	if p.teamQRCodeMode == "" {
-		p.teamQRCodeMode = teamQRCodeWhatsApp
+	if p.teamQRCodePhone == "" && p.teamQRCodeMessage == "" {
 		p.teamQRCodePhone = p.teamProfile.Phone
 		p.teamQRCodeMessage = "Olá! Gostaria de agendar um atendimento com a Inovar Refrigeração."
 	}
-	p.teamQRCodeMode = teamQRCodeWhatsApp
 
 	configuration := []app.UI{}
 	configuration = append(configuration,
@@ -55,7 +47,7 @@ func (p *serviceCatalogPage) teamQRCodePanel() app.UI {
 	)
 
 	previewContent := []app.UI{
-		app.P().Class("team-qr__preview-label").Body(app.Text(teamQRCodeModeLabel(p.teamQRCodeMode))),
+		app.P().Class("team-qr__preview-label").Body(app.Text(teamQRCodeModeLabel())),
 	}
 	if p.teamQRCodeError != "" {
 		previewContent = append(previewContent, app.Div().Class("portal-section__error").Role("alert").Body(app.Text(p.teamQRCodeError)))
@@ -64,7 +56,7 @@ func (p *serviceCatalogPage) teamQRCodePanel() app.UI {
 			app.Img().Class("team-qr__image").Src(p.teamQRCodePNG).Alt("QR Code de alta resolução da Inovar Refrigeração"),
 			app.P().Class("team-qr__scan-note").Body(app.Text("Alto contraste, margem de leitura preservada e sem elementos sobre o código.")),
 			app.Div().Class("team-qr__downloads").Body(
-				app.A().Class("auth-submit team-qr__download").Href(p.teamQRCodeDownload).Attr("download", teamQRCodeFilename(p.teamQRCodeMode, "png")).Body(app.Text("Baixar PNG em alta resolução")),
+				app.A().Class("auth-submit team-qr__download").Href(p.teamQRCodeDownload).Attr("download", teamQRCodeFilename("png")).Body(app.Text("Baixar PNG em alta resolução")),
 				app.A().Class("auth-link team-qr__download").Href(p.teamQRCodeDownload).Target("_blank").Rel("noopener").Body(app.Text("Abrir PNG para salvar")),
 			),
 			app.P().Class("team-qr__hint").Body(app.Text("PNG em alta resolução. Se o iPhone abrir a imagem em vez de baixar, use Compartilhar e Salvar em Arquivos ou Salvar Imagem.")),
@@ -89,24 +81,6 @@ func (p *serviceCatalogPage) teamQRCodePanel() app.UI {
 	)
 }
 
-func (p *serviceCatalogPage) changeTeamQRCodeMode(ctx app.Context, event app.Event) {
-	if !p.canUseTeamQRCode() {
-		return
-	}
-	p.teamQRCodeMode = event.Get("target").Get("value").String()
-	p.generateTeamQRCode()
-	ctx.Update()
-}
-
-func (p *serviceCatalogPage) changeTeamQRCodeCustom(ctx app.Context, event app.Event) {
-	if !p.canUseTeamQRCode() {
-		return
-	}
-	p.teamQRCodeCustom = event.Get("target").Get("value").String()
-	p.generateTeamQRCode()
-	ctx.Update()
-}
-
 func (p *serviceCatalogPage) generateTeamQRCodeClick(ctx app.Context, event app.Event) {
 	event.PreventDefault()
 	if !p.canUseTeamQRCode() {
@@ -119,19 +93,19 @@ func (p *serviceCatalogPage) generateTeamQRCodeClick(ctx app.Context, event app.
 func (p *serviceCatalogPage) generateTeamQRCode() {
 	content, err := teamQRCodeWhatsAppPayload(p.teamQRCodePhone, p.teamQRCodeMessage)
 	if err != nil {
-		p.teamQRCodePNG, p.teamQRCodeSVG, p.teamQRCodePayload = "", "", ""
+		p.clearTeamQRCodeGenerated()
 		p.teamQRCodeError = err.Error()
 		return
 	}
 	code, err := qrcode.New(content, qrcode.Medium)
 	if err != nil {
-		p.teamQRCodePNG, p.teamQRCodeSVG, p.teamQRCodePayload = "", "", ""
+		p.clearTeamQRCodeGenerated()
 		p.teamQRCodeError = "Não foi possível gerar este QR Code. Use um link ou texto mais curto."
 		return
 	}
 	bitmap := code.Bitmap()
 	if len(bitmap) == 0 {
-		p.teamQRCodePNG, p.teamQRCodeSVG, p.teamQRCodePayload = "", "", ""
+		p.clearTeamQRCodeGenerated()
 		p.teamQRCodeError = "Não foi possível gerar o QR Code."
 		return
 	}
@@ -139,7 +113,7 @@ func (p *serviceCatalogPage) generateTeamQRCode() {
 	svg := teamQRCodeSVG(bitmap)
 	pngBytes, err := teamQRCodePNG(bitmap)
 	if err != nil {
-		p.teamQRCodePNG, p.teamQRCodeSVG, p.teamQRCodePayload = "", "", ""
+		p.clearTeamQRCodeGenerated()
 		p.teamQRCodeError = "Não foi possível preparar o arquivo PNG. Tente novamente."
 		return
 	}
@@ -149,6 +123,14 @@ func (p *serviceCatalogPage) generateTeamQRCode() {
 	releaseQRCodeDownload(p.teamQRCodeDownload)
 	p.teamQRCodeDownload = prepareQRCodeDownload(pngBytes, p.teamQRCodePNG)
 	p.teamQRCodeError = ""
+}
+
+// clearTeamQRCodeGenerated discards a previously generated code, including
+// its download URL, so a failed regeneration never leaves a stale file
+// (or a stale blob: URL) behind for the next attempt.
+func (p *serviceCatalogPage) clearTeamQRCodeGenerated() {
+	releaseQRCodeDownload(p.teamQRCodeDownload)
+	p.teamQRCodePNG, p.teamQRCodeSVG, p.teamQRCodePayload, p.teamQRCodeDownload = "", "", "", ""
 }
 
 func (p *serviceCatalogPage) changeTeamQRCodePhone(ctx app.Context, event app.Event) {
@@ -179,43 +161,6 @@ func teamQRCodeWhatsAppPayload(number, message string) (string, error) {
 		link += "?" + url.Values{"text": {text}}.Encode()
 	}
 	return link, nil
-}
-
-func teamQRCodePayload(mode, custom string, profile domain.TechnicianProfile) (string, error) {
-	business := strings.TrimSpace(profile.BusinessName)
-	if business == "" {
-		business = "Inovar Refrigeração"
-	}
-	switch mode {
-	case "", teamQRCodeContact:
-		phone := normalizeBusinessPhone(profile.Phone)
-		if phone == "" {
-			return "", fmt.Errorf("Cadastre o WhatsApp comercial em Configurações do app antes de gerar o cartão de contato.")
-		}
-		lines := []string{"BEGIN:VCARD", "VERSION:3.0", "FN:" + escapeVCardText(business), "ORG:" + escapeVCardText(business)}
-		lines = append(lines, "TEL;TYPE=WORK,VOICE:+"+phone)
-		if address := strings.TrimSpace(profile.Address); address != "" {
-			lines = append(lines, "ADR;TYPE=WORK:;;"+escapeVCardText(address)+";;;;")
-		}
-		lines = append(lines, "URL:"+teamQRCodeSiteURL, "END:VCARD")
-		return strings.Join(lines, "\r\n"), nil
-	case teamQRCodeWhatsApp:
-		phone := normalizeBusinessPhone(profile.Phone)
-		if phone == "" {
-			return "", fmt.Errorf("Cadastre o WhatsApp comercial em Configurações do app antes de gerar este QR Code.")
-		}
-		return "https://wa.me/" + phone, nil
-	case teamQRCodeSite:
-		return teamQRCodeSiteURL, nil
-	case teamQRCodeCustom:
-		value := strings.TrimSpace(custom)
-		if value == "" {
-			return "", fmt.Errorf("Informe um link ou texto para gerar o QR Code.")
-		}
-		return value, nil
-	default:
-		return "", fmt.Errorf("Escolha um destino válido para o QR Code.")
-	}
 }
 
 func teamQRCodeSVG(bitmap [][]bool) string {
@@ -265,44 +210,16 @@ func teamQRCodePNG(bitmap [][]bool) ([]byte, error) {
 	return encoded.Bytes(), nil
 }
 
-func teamQRCodeDataURL(mimeType, value string) string {
-	return "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString([]byte(value))
+// The company QR is WhatsApp-only by design (see the commit history:
+// the contact-card option was removed in 5191cb3 and the tool was
+// simplified to a WhatsApp number + PNG download in c75fe6b). The
+// filename and label are therefore fixed, not mode-dependent.
+func teamQRCodeFilename(extension string) string {
+	return teamQRCodeWhatsAppFilename + "." + extension
 }
 
-func teamQRCodeFilename(mode, extension string) string {
-	name := "contato"
-	switch mode {
-	case teamQRCodeWhatsApp:
-		name = "whatsapp"
-	case teamQRCodeSite:
-		name = "site"
-	case teamQRCodeCustom:
-		name = "personalizado"
-	}
-	return "inovarapp-qr-" + name + "." + extension
-}
-
-func teamQRCodeModeLabel(mode string) string {
-	switch mode {
-	case teamQRCodeWhatsApp:
-		return "Destino: conversa no WhatsApp comercial"
-	case teamQRCodeSite:
-		return "Destino: site do InovarApp"
-	case teamQRCodeCustom:
-		return "Destino: conteúdo personalizado"
-	default:
-		return "Destino: contato da empresa (vCard)"
-	}
-}
-
-func escapeVCardText(value string) string {
-	value = strings.ReplaceAll(value, "\\", "\\\\")
-	value = strings.ReplaceAll(value, "\r\n", "\n")
-	value = strings.ReplaceAll(value, "\r", "\n")
-	value = strings.ReplaceAll(value, "\n", "\\n")
-	value = strings.ReplaceAll(value, ";", "\\;")
-	value = strings.ReplaceAll(value, ",", "\\,")
-	return value
+func teamQRCodeModeLabel() string {
+	return "Destino: conversa no WhatsApp comercial"
 }
 
 func normalizeBusinessPhone(value string) string {

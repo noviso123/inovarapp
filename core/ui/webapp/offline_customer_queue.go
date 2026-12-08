@@ -30,9 +30,13 @@ func enqueueOfflineTeamCustomer(userID string, role domain.Role, customer, appli
 			return nil
 		}
 	}
-	snapshot.PendingCustomers = append(snapshot.PendingCustomers, offlineTeamCustomer{CustomerID: customerID, ApplianceID: applianceID, Customer: customer, Appliance: appliance})
+	now := time.Now().UTC()
+	pruned, dropped := pruneOfflineCustomers(snapshot.PendingCustomers, now, offlineQueueMaxItems-1)
+	snapshot.PendingCustomers = pruned
+	snapshot.DroppedOfflineItems += dropped
+	snapshot.PendingCustomers = append(snapshot.PendingCustomers, offlineTeamCustomer{CustomerID: customerID, ApplianceID: applianceID, Customer: customer, Appliance: appliance, QueuedAt: now.Format(time.RFC3339Nano)})
 	snapshot.TeamCustomers = append(snapshot.TeamCustomers, stripOfflineIdentityFields([]map[string]any{customer})[0])
-	snapshot.SavedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	snapshot.SavedAt = now.Format(time.RFC3339Nano)
 	return saveOfflineSnapshot(snapshot)
 }
 
@@ -46,9 +50,29 @@ func syncOfflineTeamCustomers(ctx context.Context, baseURL, token, userID string
 	if err != nil || snapshot.Role != role || len(snapshot.PendingCustomers) == 0 {
 		return nil
 	}
+	return replayOfflineTeamCustomers(ctx, baseURL, token, &snapshot, getTeamRows, sendTeamJSONResult, saveOfflineSnapshot)
+}
+
+// replayOfflineTeamCustomers repete os clientes pendentes em ordem (FIFO).
+// Cada POST é precedido da checagem no servidor (idempotência por UUID
+// estável). Erro de rede aborta a passada sem contar tentativa; recusa do
+// servidor conta tentativa e, no limite, vai para dead-letter e a fila
+// continua com o próximo item. Itens vencidos ou além do limite são
+// descartados no início (ver offline_queue_policy.go).
+func replayOfflineTeamCustomers(ctx context.Context, baseURL, token string, snapshot *offlineAccountSnapshot, fetchRows offlineRowFetcher, send offlineMutationSender, save func(offlineAccountSnapshot) error) error {
+	now := time.Now().UTC()
+	pruned, dropped := pruneOfflineCustomers(snapshot.PendingCustomers, now, offlineQueueMaxItems)
+	snapshot.PendingCustomers = pruned
+	if dropped > 0 {
+		snapshot.DroppedOfflineItems += dropped
+		snapshot.SavedAt = now.Format(time.RFC3339Nano)
+		if err := save(*snapshot); err != nil {
+			return err
+		}
+	}
 	for len(snapshot.PendingCustomers) > 0 {
 		pending := snapshot.PendingCustomers[0]
-		customers, err := getTeamRows(ctx, baseURL+"/api/clientes", token)
+		customers, err := fetchRows(ctx, baseURL+"/api/clientes", token)
 		if err != nil {
 			return err
 		}
@@ -57,7 +81,14 @@ func syncOfflineTeamCustomers(ctx context.Context, baseURL, token, userID string
 			customerPayload := cloneAnyMap(pending.Customer)
 			delete(customerPayload, "appliances")
 			delete(customerPayload, "created_at")
-			if _, err = sendTeamJSONResult(ctx, baseURL+"/api/clientes", token, http.MethodPost, customerPayload); err != nil {
+			if _, err = send(ctx, baseURL+"/api/clientes", token, http.MethodPost, customerPayload); err != nil {
+				deadLetter, saveErr := failOfflineCustomerReplay(snapshot, &pending, err, save)
+				if saveErr != nil {
+					return saveErr
+				}
+				if deadLetter {
+					continue
+				}
 				return err
 			}
 			customer = map[string]any{"id": pending.CustomerID}
@@ -65,17 +96,39 @@ func syncOfflineTeamCustomers(ctx context.Context, baseURL, token, userID string
 		if pending.ApplianceID != "" && pending.Appliance != nil && !offlineCustomerHasAppliance(customer, pending.ApplianceID) {
 			appliance := cloneAnyMap(pending.Appliance)
 			appliance["cliente_id"] = pending.CustomerID
-			if _, err = sendTeamJSONResult(ctx, baseURL+"/api/aparelhos", token, http.MethodPost, appliance); err != nil {
+			if _, err = send(ctx, baseURL+"/api/aparelhos", token, http.MethodPost, appliance); err != nil {
+				deadLetter, saveErr := failOfflineCustomerReplay(snapshot, &pending, err, save)
+				if saveErr != nil {
+					return saveErr
+				}
+				if deadLetter {
+					continue
+				}
 				return err
 			}
 		}
 		snapshot.PendingCustomers = snapshot.PendingCustomers[1:]
 		snapshot.SavedAt = time.Now().UTC().Format(time.RFC3339Nano)
-		if err := saveOfflineSnapshot(snapshot); err != nil {
+		if err := save(*snapshot); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// failOfflineCustomerReplay aplica a política de falha repetida a um cliente
+// pendente: conta a tentativa (exceto erro de rede) e, no limite, move o
+// item para dead-letter e o tira da fila ativa. Devolve (deadLetter,
+// erro de gravação).
+func failOfflineCustomerReplay(snapshot *offlineAccountSnapshot, pending *offlineTeamCustomer, err error, save func(offlineAccountSnapshot) error) (bool, error) {
+	deadLetter, _ := applyOfflineReplayFailure(err, &pending.Attempts, &pending.LastError)
+	snapshot.PendingCustomers[0] = *pending
+	if deadLetter {
+		snapshot.FailedCustomers = append(snapshot.FailedCustomers, *pending)
+		snapshot.PendingCustomers = snapshot.PendingCustomers[1:]
+	}
+	snapshot.SavedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	return deadLetter, save(*snapshot)
 }
 
 func findOfflineCustomer(customers []map[string]any, id string) map[string]any {

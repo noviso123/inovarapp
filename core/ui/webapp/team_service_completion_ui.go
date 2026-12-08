@@ -354,4 +354,3 @@ func teamCompletionCatalogValue(entry domain.CatalogEntry) string {
 	}
 	return entry.Name
 }
-

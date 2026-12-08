@@ -70,6 +70,24 @@ func TestDetailedTeamBudgetStatusPreservesSignedStateLabel(t *testing.T) {
 	_ = signature
 }
 
+func TestTeamBudgetHasSignatureAcceptsLegacyBlobAndStoragePath(t *testing.T) {
+	legacy := "data:image/png;base64,signed"
+	if !teamBudgetHasSignature(domain.BudgetEstimate{Signature: &legacy}) {
+		t.Fatal("legacy embedded signature was not recognized")
+	}
+	path := "assinaturas-orcamento/11111111-1111-4111-8111-111111111111.png"
+	if !teamBudgetHasSignature(domain.BudgetEstimate{SignaturePath: &path}) {
+		t.Fatal("storage-path signature was not recognized")
+	}
+	if teamBudgetHasSignature(domain.BudgetEstimate{}) {
+		t.Fatal("unsigned budget was treated as signed")
+	}
+	empty := ""
+	if teamBudgetHasSignature(domain.BudgetEstimate{Signature: &empty, SignaturePath: &empty}) {
+		t.Fatal("empty signature fields were treated as signed")
+	}
+}
+
 func TestTeamBudgetExpiryUsesLocalCalendarDate(t *testing.T) {
 	now := time.Date(2026, 10, 5, 15, 30, 0, 0, time.FixedZone("BRT", -3*60*60))
 	if teamBudgetExpired("2026-10-04", now) != true {

@@ -168,6 +168,12 @@ func (p *serviceCatalogPage) loadTeamOperations(ctx app.Context) {
 		} else if err != nil {
 			p.teamError = "A API ou o banco recusou a consulta de " + failedResource + ". Nenhum cadastro foi apagado. Confira sua sessão e as permissões da integração."
 		}
+		// Conflitos, recusas repetidas e descartes por limite/idade das filas
+		// offline são estados definitivos: o aviso específico prevalece sobre
+		// a mensagem genérica de sincronização pendente.
+		if conflicts, failed, dropped := offlineQueueAttentionFor(userID); conflicts+failed+dropped > 0 {
+			p.teamError = offlineQueueAttentionMessage(conflicts, failed, dropped)
+		}
 		p.teamLoading = false
 		ctx.Update()
 		if pendingSyncErr != nil {
@@ -1840,4 +1846,3 @@ func teamCustomerActionMessage(serviceDetail map[string]any, action string) stri
 		return "Confirma esta ação?"
 	}
 }
-

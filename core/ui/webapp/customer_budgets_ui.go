@@ -3,6 +3,7 @@ package webapp
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -10,6 +11,8 @@ import (
 	"time"
 
 	"github.com/maxence-charriere/go-app/v11/pkg/app"
+
+	"inovarapp/core/domain"
 )
 
 func (p *serviceCatalogPage) customerBudgetsSection() app.UI {
@@ -263,6 +266,17 @@ func (p *serviceCatalogPage) respondBudget(action string, budget map[string]any)
 			signature = currentBudgetSignature()
 			if signature == "" {
 				p.budgetFeedback = "Desenhe sua assinatura antes de confirmar."
+				return
+			}
+			// Capture-side check mirrors the handler limit (400 KB, PNG/JPEG):
+			// an oversized drawing is rejected here instead of travelling to
+			// the server and coming back as an error.
+			if err := domain.ValidateBudgetSignature(signature); err != nil {
+				if errors.Is(err, domain.ErrBudgetSignatureTooLarge) {
+					p.budgetFeedback = "Assinatura muito grande (limite de 400 KB). Limpe e assine novamente com menos traços."
+				} else {
+					p.budgetFeedback = "Não foi possível ler a assinatura. Limpe e assine novamente."
+				}
 				return
 			}
 		}

@@ -166,10 +166,22 @@ func TestReturnCountersIncludeOnlyAppliancesWithoutExistingOpenWork(t *testing.T
 func stringPtrDashboard(value string) *string { return &value }
 
 func TestDashboardCivilTodayUsesSaoPauloDate(t *testing.T) {
-	utc := time.Date(2026, 10, 4, 1, 30, 0, 0, time.UTC)
-	got := dashboardCivilToday(utc)
-	if got.Format("2006-01-02") != "2026-10-03" {
-		t.Fatalf("civil today=%s", got.Format("2006-01-02"))
+	cases := []struct {
+		name string
+		utc  time.Time
+		want string
+	}{
+		{"01:30 UTC is still the previous day in Brasilia", time.Date(2026, 10, 4, 1, 30, 0, 0, time.UTC), "2026-10-03"},
+		{"02:59 UTC is still the previous day in Brasilia", time.Date(2026, 10, 4, 2, 59, 59, 0, time.UTC), "2026-10-03"},
+		{"03:00 UTC is midnight in Brasilia", time.Date(2026, 10, 4, 3, 0, 0, 0, time.UTC), "2026-10-04"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := dashboardCivilToday(tc.utc)
+			if got.Format("2006-01-02") != tc.want {
+				t.Fatalf("civil today=%s, want %s", got.Format("2006-01-02"), tc.want)
+			}
+		})
 	}
 }
 

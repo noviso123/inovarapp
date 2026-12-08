@@ -839,4 +839,3 @@ func teamServiceWhatsAppFallbackLink(href string) app.UI {
 	}
 	return app.A().Class("auth-submit").Href(href).Target("_blank").Rel("noopener noreferrer").Body(app.Text("Abrir WhatsApp para enviar link do PDF"))
 }
-

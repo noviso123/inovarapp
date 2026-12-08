@@ -67,11 +67,11 @@ func TestAppointmentDateFormattingAndMessageTemplate(t *testing.T) {
 
 func TestAppointmentConfirmationRequiresSavedAppointmentAndPhone(t *testing.T) {
 	tests := []struct {
-		name          string
-		serviceID     string
-		phone         string
+		name           string
+		serviceID      string
+		phone          string
 		appointmentErr error
-		want          bool
+		want           bool
 	}{
 		{name: "saved appointment with phone", serviceID: "service-1", phone: "27999991234", want: true},
 		{name: "appointment write failed", serviceID: "service-1", phone: "27999991234", appointmentErr: errors.New("save failed")},

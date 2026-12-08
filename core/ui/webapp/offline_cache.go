@@ -29,8 +29,38 @@ type offlineAccountSnapshot struct {
 	PendingCustomers []offlineTeamCustomer      `json:"pendingCustomers,omitempty"`
 	PendingServices  []offlineTeamService       `json:"pendingServices,omitempty"`
 	PendingBudgets   []domain.BudgetEstimate    `json:"pendingBudgets,omitempty"`
-	PendingSettings  map[string]json.RawMessage `json:"pendingSettings,omitempty"`
-	PendingMutations []offlineTeamMutation      `json:"pendingMutations,omitempty"`
+	// PendingBudgetQueuedAt guarda a data de enfileiramento de cada
+	// orçamento pendente (BudgetEstimate não tem campo próprio para isso).
+	PendingBudgetQueuedAt map[string]string `json:"pendingBudgetQueuedAt,omitempty"`
+	// PendingBudgetAttempts conta as recusas do servidor por orçamento.
+	PendingBudgetAttempts map[string]int             `json:"pendingBudgetAttempts,omitempty"`
+	PendingSettings       map[string]json.RawMessage `json:"pendingSettings,omitempty"`
+	// PendingSettingsAt é a data do lote de configurações pendentes;
+	// PendingSettingsAttempts conta as recusas do servidor desse lote.
+	PendingSettingsAt       string                `json:"pendingSettingsAt,omitempty"`
+	PendingSettingsAttempts int                   `json:"pendingSettingsAttempts,omitempty"`
+	PendingMutations        []offlineTeamMutation `json:"pendingMutations,omitempty"`
+	// ConflictingMutations guarda as mutações que o servidor já tinha
+	// alterado quando o replay tentou aplicá-las (ver offline_queue_policy.go).
+	// FailedMutations, FailedCustomers, FailedServices, FailedBudgets e
+	// FailedSettings guardam os itens recusados pelo servidor
+	// offlineMutationMaxAttempts vezes (dead-letter). Nada aqui é apagado
+	// sem registro: esses itens ficam preservados para revisão futura.
+	ConflictingMutations []offlineTeamMutation   `json:"conflictingMutations,omitempty"`
+	FailedMutations      []offlineTeamMutation   `json:"failedMutations,omitempty"`
+	FailedCustomers      []offlineTeamCustomer   `json:"failedCustomers,omitempty"`
+	FailedServices       []offlineTeamService    `json:"failedServices,omitempty"`
+	FailedBudgets        []domain.BudgetEstimate `json:"failedBudgets,omitempty"`
+	// FailedBudgetErrors guarda a última recusa do servidor por orçamento
+	// em FailedBudgets (BudgetEstimate não tem campo próprio para isso).
+	FailedBudgetErrors map[string]string          `json:"failedBudgetErrors,omitempty"`
+	FailedSettings     map[string]json.RawMessage `json:"failedSettings,omitempty"`
+	// FailedSettingsError é a última recusa do servidor para as
+	// configurações em FailedSettings.
+	FailedSettingsError string `json:"failedSettingsError,omitempty"`
+	// DroppedOfflineItems conta os itens descartados por limite de tamanho
+	// ou idade máxima da fila. O descarte é definitivo e é avisado ao usuário.
+	DroppedOfflineItems int `json:"droppedOfflineItems,omitempty"`
 }
 
 type offlineTeamCustomer struct {
@@ -38,12 +68,22 @@ type offlineTeamCustomer struct {
 	ApplianceID string         `json:"applianceId"`
 	Customer    map[string]any `json:"customer"`
 	Appliance   map[string]any `json:"appliance"`
+	// QueuedAt é a data de enfileiramento (limite de idade da fila).
+	// Attempts/LastError contam as recusas do servidor no replay.
+	QueuedAt  string `json:"queuedAt,omitempty"`
+	Attempts  int    `json:"attempts,omitempty"`
+	LastError string `json:"lastError,omitempty"`
 }
 
 type offlineTeamService struct {
 	ServiceID   string         `json:"serviceId"`
 	Service     map[string]any `json:"service"`
 	Appointment map[string]any `json:"appointment,omitempty"`
+	// QueuedAt é a data de enfileiramento (limite de idade da fila).
+	// Attempts/LastError contam as recusas do servidor no replay.
+	QueuedAt  string `json:"queuedAt,omitempty"`
+	Attempts  int    `json:"attempts,omitempty"`
+	LastError string `json:"lastError,omitempty"`
 }
 
 func newOfflineAccountSnapshot(userID string, role domain.Role) offlineAccountSnapshot {
@@ -224,7 +264,15 @@ func enqueueOfflineTeamSettings(userID string, role domain.Role, profile domain.
 	if snapshot.PendingSettings == nil {
 		snapshot.PendingSettings = map[string]json.RawMessage{}
 	}
+	now := time.Now().UTC()
+	if pruned, queuedAt, dropped := pruneOfflineSettings(snapshot.PendingSettings, snapshot.PendingSettingsAt, now); dropped > 0 {
+		snapshot.PendingSettings, snapshot.PendingSettingsAt = pruned, queuedAt
+		snapshot.DroppedOfflineItems += dropped
+	}
 	maps.Copy(snapshot.PendingSettings, pending)
+	if snapshot.PendingSettingsAt == "" {
+		snapshot.PendingSettingsAt = now.Format(time.RFC3339Nano)
+	}
 	if snapshot.TeamProfile == nil {
 		snapshot.TeamProfile = offlineProfile(profile)
 	}

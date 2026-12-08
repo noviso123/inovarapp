@@ -12,7 +12,7 @@ import (
 var mobileStaticRoutes = []string{
 	"/", "/app.css", "/app.js", "/wasm_exec.js", "/manifest.webmanifest", "/app-worker.js",
 	"/web/app.wasm", "/web/inovar.css", "/web/clean-auth-query.js", "/web/favicon.svg",
-	"/web/icon-192.png", "/web/icon-512.png", "/web/apple-touch-icon.png",
+	"/web/icon-192.png", "/web/icon-512.png", "/web/apple-touch-icon.png", "/web/apple-touch-startup-image.png",
 }
 
 // ExportStatic materializes the Go UI handler for native WebViews such as

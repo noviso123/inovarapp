@@ -421,11 +421,9 @@ func markerDate(observations, marker string) string {
 }
 
 func dashboardCivilToday(now time.Time) time.Time {
-	location, err := time.LoadLocation("America/Sao_Paulo")
-	if err != nil {
-		location = now.Location()
-	}
-	local := now.In(location)
-	year, month, day := local.Date()
-	return time.Date(year, month, day, 0, 0, 0, 0, location)
+	// Single source of truth for the Brasília civil date (see
+	// domain.SaoPauloLocation): on the WASM client LoadLocation has no
+	// tzdata, so the helper's fixed UTC-03:00 fallback keeps "hoje" on the
+	// same date the server computes, instead of the device's local zone.
+	return domain.CivilTodayBrasilia(now)
 }
