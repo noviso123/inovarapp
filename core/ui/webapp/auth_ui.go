@@ -699,7 +699,7 @@ func (p *serviceCatalogPage) submitSignup(ctx app.Context, client *supabase.Clie
 				p.authBusy = false
 				p.authError = result.Error
 				if p.authError == "" {
-					p.authError = "Erro ao criar sua conta. Tente novamente."
+					p.authError = "Erro ao criar sua conta. Confira os dados e tente novamente."
 				}
 				return
 			}
@@ -708,7 +708,7 @@ func (p *serviceCatalogPage) submitSignup(ctx app.Context, client *supabase.Clie
 	}
 	if err != nil {
 		p.authBusy = false
-		p.authError = authMessage(err, "Erro ao criar sua conta. Tente novamente.")
+		p.authError = authMessage(err, "Erro ao criar sua conta. Confira os dados e tente novamente.")
 		return
 	}
 	session, err := client.SignInWithPassword(ctx, p.email, p.password)
@@ -1091,7 +1091,7 @@ func (p *serviceCatalogPage) accountControl() app.UI {
 		}
 		items = append(items, app.Button().Class("topbar__profile").Type("button").Disabled(p.teamProfilePhotoBusy).Attr("title", "Trocar minha foto de perfil").OnClick(p.changeTeamProfilePhoto).Body(photo))
 		if p.teamProfilePhotoURL != "" {
-			items = append(items, app.Button().Class("topbar__profile-remove").Type("button").Disabled(p.teamProfilePhotoBusy).Attr("title", "Remover foto").OnClick(p.removeTeamProfilePhoto).Body(app.Text("×")))
+			items = append(items, app.Button().Class("topbar__profile-remove").Type("button").Disabled(p.teamProfilePhotoBusy).Attr("title", "Remover foto").Aria("label", "Remover foto").OnClick(p.removeTeamProfilePhoto).Body(app.Text("×")))
 		}
 	}
 	items = append(items,
@@ -1175,7 +1175,7 @@ func (p *serviceCatalogPage) authModal() app.UI {
 		app.Div().Class("auth-dialog").Role("dialog").Body(
 			app.Div().Class("auth-dialog__heading").Body(
 				app.Div().Body(
-					app.P().Class("brand__name").Body(app.Text("INOVAR APP")),
+					app.P().Class("brand__name").Body(app.Text(brandWordmark)),
 					app.H2().Class("auth-dialog__title").Body(app.Text(title)),
 				),
 				func() app.UI {

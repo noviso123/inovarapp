@@ -25,8 +25,15 @@ func newTeamAppointmentForm(profile domain.TechnicianProfile, customers []map[st
 	if price <= 0 {
 		price = 250
 	}
+	// The return date is pre-filled from the profile's default cycle (6
+	// months when unset) but stays optional: clearing it schedules no
+	// return (A-11).
+	months := profile.DefaultReturnMonths
+	if months == 0 {
+		months = 6
+	}
 	f := &teamAppointmentForm{
-		Date: today, Time: "09:00", ReturnDate: domain.AddMonthsClamped(now, 6).Format("2006-01-02"),
+		Date: today, Time: "09:00", ReturnDate: domain.AddMonthsClamped(now, months).Format("2006-01-02"),
 		ServiceType: string(domain.ServiceCleaning), Price: strconv.FormatFloat(price, 'f', -1, 64),
 	}
 	for _, customer := range customers {
@@ -116,6 +123,33 @@ func (p *serviceCatalogPage) selectAppointmentType(ctx app.Context, event app.Ev
 	ctx.Update()
 }
 
+// appointmentReturnDateError validates the optional return date (A-11):
+// empty means "no return scheduled" and is valid; a filled date must parse.
+func appointmentReturnDateError(returnDate string) string {
+	if strings.TrimSpace(returnDate) == "" {
+		return ""
+	}
+	if _, err := time.Parse("2006-01-02", returnDate); err != nil {
+		return "Informe uma data de retorno válida."
+	}
+	return ""
+}
+
+// appointmentSaveDisabledReason explains why the save button is disabled
+// (A-11), so the user is never left guessing.
+func appointmentSaveDisabledReason(f *teamAppointmentForm, saving bool) string {
+	switch {
+	case saving:
+		return "Salvando agendamento..."
+	case f == nil || strings.TrimSpace(f.ClientID) == "":
+		return "Selecione um cliente para salvar o agendamento."
+	case strings.TrimSpace(f.ApplianceID) == "":
+		return "Selecione um aparelho para salvar o agendamento."
+	default:
+		return ""
+	}
+}
+
 func (p *serviceCatalogPage) saveTeamAppointment(ctx app.Context, event app.Event) {
 	event.PreventDefault()
 	f := p.teamNewAppointment
@@ -138,8 +172,8 @@ func (p *serviceCatalogPage) saveTeamAppointment(ctx app.Context, event app.Even
 		ctx.Update()
 		return
 	}
-	if _, returnDateErr := time.Parse("2006-01-02", f.ReturnDate); returnDateErr != nil {
-		f.Message = "Informe uma data de retorno válida."
+	if err := appointmentReturnDateError(f.ReturnDate); err != "" {
+		f.Message = err
 		ctx.Update()
 		return
 	}
@@ -203,10 +237,10 @@ func (p *serviceCatalogPage) saveTeamAppointment(ctx app.Context, event app.Even
 		if appointmentConfirmationCanBeSent(serviceID, portalText(client["whatsapp"]), appointmentErr) {
 			message := domain.ApplyWhatsAppPlaceholders(domain.ResolveWhatsAppTemplate(p.teamProfile.WhatsAppMessages, "agendamento_criado"), map[string]string{
 				"cliente": strings.Split(strings.TrimSpace(portalText(client["nome"])), " ")[0],
-				"data":    appointmentDateBR(formSnapshot.Date), "servico": serviceType,
-				"empresa": firstNonEmptyBudget(p.teamProfile.BusinessName, "Inovar Refrigeração"),
+				"data":    appointmentDateBR(formSnapshot.Date), "hora": formSnapshot.Time, "servico": serviceType,
+				"empresa": firstNonEmptyBudget(p.teamProfile.BusinessName, "Inovar Refrigeração"), "app": domain.AppPublicURL,
 			})
-			waResult, waErr := sendTeamJSONResult(ctx, baseURL+"/api/whatsapp", token, http.MethodPost, map[string]any{"acao": "enviar", "evento": "agendamento_criado", "origem_tipo": "servico", "origem_id": serviceID, "telefone": client["whatsapp"], "texto": message})
+			waResult, waErr := sendTeamJSONResult(ctx, baseURL+"/api/whatsapp", token, http.MethodPost, map[string]any{"acao": "enviar", "evento": "agendamento_criado", "idempotencia": appointmentIdempotencyKey(serviceID, formSnapshot.Date, formSnapshot.Time), "origem_tipo": "servico", "origem_id": serviceID, "telefone": client["whatsapp"], "texto": message})
 			if waErr == nil {
 				whatsSent, _ = waResult["ok"].(bool)
 			}
@@ -293,13 +327,19 @@ func (p *serviceCatalogPage) teamAppointmentDialog() app.UI {
 		typeOptions = append(typeOptions, app.Option().Value(entry.Name).Body(app.Text(entry.Name)))
 	}
 	canSave := f.ClientID != "" && f.ApplianceID != "" && !p.teamNewAppointmentSaving
+	const dialogID = "team-appointment-dialog"
+	closeDialog := func(ctx app.Context, event app.Event) {
+		event.PreventDefault()
+		p.teamNewAppointment = nil
+		ctx.Update()
+	}
 	fields := []app.UI{
 		app.Label().Class("auth-field team-appointment-field").Body(app.Text("Cliente"), app.Select().Attr("value", f.ClientID).Required(true).Disabled(p.teamNewAppointmentSaving).OnChange(p.selectAppointmentClient).Body(clientOptions...)),
 		app.Label().Class("auth-field team-appointment-field").Body(app.Text("Aparelho do Cliente"), app.Select().Attr("value", f.ApplianceID).Required(true).Disabled(p.teamNewAppointmentSaving).OnChange(p.ValueTo(&f.ApplianceID)).Body(applianceOptions...)),
 		app.Div().Class("team-appointment-date-grid").Body(
 			app.Label().Class("auth-field team-appointment-field").Body(app.Text("Data do Serviço"), app.Input().Type("date").Required(true).Value(f.Date).Disabled(p.teamNewAppointmentSaving).OnChange(p.ValueTo(&f.Date))),
 			app.Label().Class("auth-field team-appointment-field").Body(app.Text("Horário"), app.Input().Type("time").Required(true).Value(f.Time).Disabled(p.teamNewAppointmentSaving).OnChange(p.ValueTo(&f.Time))),
-			app.Label().Class("auth-field team-appointment-field").Body(app.Text("Data do Retorno"), app.Input().Type("date").Required(true).Value(f.ReturnDate).Disabled(p.teamNewAppointmentSaving).OnChange(p.ValueTo(&f.ReturnDate))),
+			app.Label().Class("auth-field team-appointment-field").Body(app.Text("Data do Retorno (opcional)"), app.Input().Type("date").Value(f.ReturnDate).Disabled(p.teamNewAppointmentSaving).OnChange(p.ValueTo(&f.ReturnDate))),
 		),
 		app.Div().Class("team-appointment-service-grid").Body(
 			app.Label().Class("auth-field team-appointment-field").Body(app.Text("Tipo de Serviço"), app.Select().Attr("value", f.ServiceType).Disabled(p.teamNewAppointmentSaving).OnChange(p.selectAppointmentType).Body(typeOptions...)),
@@ -313,17 +353,24 @@ func (p *serviceCatalogPage) teamAppointmentDialog() app.UI {
 	if len(applianceOptions) <= 1 {
 		fields = append(fields, app.P().Class("auth-notice").Body(app.Text("Este cliente ainda não possui aparelhos cadastrados. Cadastre um aparelho primeiro.")))
 	}
+	saveReason := appointmentSaveDisabledReason(f, p.teamNewAppointmentSaving)
+	saveButton := app.Button().Class("auth-submit").Type("submit").Disabled(!canSave).Body(app.Text("Salvar Agendamento"))
 	fields = append(fields, app.Div().Class("portal-budget__actions team-appointment-actions").Body(
-		app.Button().Class("auth-link").Type("button").Disabled(p.teamNewAppointmentSaving).OnClick(func(ctx app.Context, event app.Event) {
-			event.PreventDefault()
-			p.teamNewAppointment = nil
-			ctx.Update()
-		}).Body(app.Text("Cancelar")),
-		app.Button().Class("auth-submit").Type("submit").Disabled(!canSave).Body(app.Text("Salvar Agendamento")),
+		app.Button().Class("auth-link").Type("button").Disabled(p.teamNewAppointmentSaving).OnClick(closeDialog).Body(app.Text("Cancelar")),
+		saveButton,
 	))
-	return app.Div().Class("auth-backdrop team-appointment-backdrop").Body(app.Div().Class("auth-dialog team-appointment-dialog").Body(
-		app.H2().Class("auth-dialog__title").Body(app.Text("Agendar Retorno / Manutenção")),
-		app.P().Class("auth-dialog__intro").Body(app.Text("Defina o cliente e a data prevista de retorno")),
-		app.Form().Class("auth-form team-appointment-form").OnSubmit(p.saveTeamAppointment).Body(fields...),
+	if saveReason != "" {
+		saveButton.Attr("aria-describedby", "team-appointment-save-hint")
+		fields = append(fields, app.P().ID("team-appointment-save-hint").Class("auth-dialog__intro").Role("status").Body(app.Text(saveReason)))
+	}
+	appointmentForm := app.Form().Class("auth-form team-appointment-form").OnSubmit(p.saveTeamAppointment).Body(fields...)
+	if p.teamNewAppointmentSaving {
+		appointmentForm.Attr("aria-busy", "true")
+	}
+	return app.Div().Class("auth-backdrop team-appointment-backdrop").OnClick(dialogBackdropClick(closeDialog)).Body(app.Div().Class("auth-dialog team-appointment-dialog").ID(dialogID).Role("dialog").Attr("aria-modal", "true").Attr("aria-labelledby", dialogTitleID(dialogID)).TabIndex(-1).OnKeyDown(dialogKeyHandler(dialogID, closeDialog)).Body(
+		&dialogFocusAnchor{dialogID: dialogID},
+		app.H2().ID(dialogTitleID(dialogID)).Class("auth-dialog__title").Body(app.Text("Agendar Retorno / Manutenção")),
+		app.P().Class("auth-dialog__intro").Body(app.Text("Defina o cliente e o serviço; a data de retorno é opcional")),
+		appointmentForm,
 	))
 }

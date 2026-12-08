@@ -54,7 +54,7 @@ func (p *serviceCatalogPage) loadAppliancePhotosWithNotice(ctx app.Context, id, 
 	go func() {
 		result, err := sendTeamJSONResult(ctx, base+"/api/documentos", token, http.MethodPost, map[string]any{"acao": "fotos-aparelho", "aparelhoId": id})
 		if err != nil {
-			p.teamPhotoNotice = "Não foi possível carregar as fotos."
+			p.teamPhotoNotice = "Não foi possível carregar as fotos. Verifique sua conexão e tente novamente."
 		} else if raw, ok := result["fotos"].([]any); ok {
 			encoded, _ := json.Marshal(raw)
 			_ = json.Unmarshal(encoded, &p.teamAppliancePhotos)

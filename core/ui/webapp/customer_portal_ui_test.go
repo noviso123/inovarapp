@@ -10,12 +10,13 @@ import (
 	"inovarapp/core/domain"
 )
 
-func TestCustomerPortalMaintenanceDateUsesUTCDayLikeLegacy(t *testing.T) {
-	// In Brazil this instant is still the previous local calendar day, while
-	// JavaScript's toISOString().slice(0, 10) persists the UTC date.
+func TestCustomerPortalMaintenanceDateUsesSaoPauloDay(t *testing.T) {
+	// W-11: between 21h and 24h BRT the UTC date is already the next
+	// day. The maintenance date must be the São Paulo calendar day,
+	// not the UTC one (the old code returned 2026-10-05 here).
 	local := time.Date(2026, time.October, 4, 22, 30, 0, 0, time.FixedZone("BRT", -3*60*60))
-	if got, want := customerPortalMaintenanceDate(local), "2026-10-05"; got != want {
-		t.Fatalf("maintenance date=%q want UTC legacy day %q", got, want)
+	if got, want := customerPortalMaintenanceDate(local), "2026-10-04"; got != want {
+		t.Fatalf("maintenance date=%q want São Paulo day %q", got, want)
 	}
 }
 

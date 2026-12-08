@@ -86,186 +86,205 @@ type serviceCatalogPage struct {
 	teamQRCodeSVG                     string
 	teamQRCodeError                   string
 	teamNavOpen                       bool
-	teamQueueSection                  string
-	teamQueueFilter                   string
-	teamQueueSearch                   string
-	teamQueueSelectedKey              string
-	teamRequestFilter                 string
-	teamRequestSearch                 string
-	teamCustomerSearch                string
-	teamCustomerExpandedID            string
-	teamCustomerForm                  *teamCustomerForm
-	teamCustomerReturnToBudget        bool
-	teamCustomerTemporaryAccess       *teamCustomerTemporaryAccess
-	teamCustomerAccessCopied          bool
-	teamCustomerAccessNotice          string
-	teamApplianceForm                 *teamApplianceForm
-	teamPhotoApplianceID              string
-	teamAppliancePhotos               []appliancePhoto
-	teamPhotoNotice                   string
-	teamPhotoBusy                     bool
-	teamHistoryApplianceID            string
-	teamHistoryForm                   *teamHistoryForm
-	teamHistoryRows                   []map[string]any
-	teamHistoryLegacyRows             []map[string]any
-	teamHistoryNotice                 string
-	teamServiceDetail                 map[string]any
-	teamServiceReceiptEdit            bool
-	teamServiceDeleteNotice           string
-	teamServicePhotoID                string
-	teamServicePhotos                 []appliancePhoto
-	teamServicePhotoBusy              bool
-	teamServicePhotoNotice            string
-	teamServiceWhatsAppURL            string
-	teamPDFBusy                       bool
-	teamPDFNotice                     string
-	teamServiceEdit                   *teamServiceEditForm
-	teamCalendarConnected             bool
-	teamCalendarLastSync              string
-	teamCalendarBusy                  bool
-	teamCalendarNotice                string
-	authLifecycleStop                 func()
-	notificationLifecycleStop         func()
-	teamAgendaMonth                   string
-	teamAgendaView                    string
-	teamAgendaStatus                  string
-	teamAgendaWeek                    string
-	pushBusy                          bool
-	pushChecking                      bool
-	pushEnabled                       bool
-	pushNotice                        string
-	localNotificationsEnabled         bool
-	locationBusy                      bool
-	locationCoordinates               string
-	locationAccuracy                  string
-	locationNotice                    string
-	teamCustomerNotice                string
-	teamCustomerConfirm               string
-	teamCustomerActionSaving          bool
-	teamLoading                       bool
-	teamMutationRetryScheduled        bool
-	teamError                         string
-	teamLoadedFor                     string
-	teamScheduleServiceID             string
-	teamScheduleDate                  string
-	teamScheduleTime                  string
-	teamCallScheduleServiceID         string
-	teamCallScheduleDate              string
-	teamCallScheduleTime              string
-	teamCallScheduleNotes             string
-	teamCallScheduleMessage           string
-	teamScheduleSaving                bool
-	teamNewAppointment                *teamAppointmentForm
-	teamNewAppointmentSaving          bool
-	teamNewAppointmentNotice          string
-	teamDirectServiceForm             *teamDirectServiceForm
-	teamDirectServiceSaving           bool
-	teamStartServiceForm              *teamStartServiceForm
-	teamStartServiceSaving            bool
-	teamCancelServiceID               string
-	teamCancelSaving                  bool
-	teamActionMessage                 string
-	teamProfile                       domain.TechnicianProfile
-	teamCatalogForm                   *teamCatalogForm
-	teamCatalogSaving                 bool
-	teamCatalogNotice                 string
-	teamCatalogConfirmKey             string
-	teamSettingsOpen                  bool
-	teamSettingsForm                  *teamSettingsForm
-	teamSettingsSaving                bool
-	teamSettingsNotice                string
-	teamEmailGoogleConnected          bool
-	teamEmailGoogleReady              bool
-	teamEmailGoogleAccount            string
-	teamEmailBusy                     bool
-	teamEmailNotice                   string
-	teamWhatsAppStatus                map[string]any
-	teamWhatsAppQR                    string
-	teamWhatsAppPairing               string
-	teamWhatsAppPhone                 string
-	teamWhatsAppBusy                  bool
-	teamWhatsAppNotice                string
-	teamWhatsAppConfirm               string
-	teamWhatsAppMetaExpanded          bool
-	teamWhatsAppGeneration            uint64
-	teamWhatsAppSaved                 bool
-	teamMessageKey                    string
-	teamMessageDraft                  string
-	teamMessageInterval               string
-	teamMessageSaving                 bool
-	teamMessageNotice                 string
-	teamCompletion                    *teamCompletionForm
-	teamReceiptURL                    string
-	portalRequestType                 string
-	portalRequestProblem              string
-	portalRequestNotes                string
-	portalRequestDate                 string
-	portalRequestAppliance            string
-	portalRequestBusy                 bool
-	portalRequestFeedback             string
-	portalRequestOpen                 bool
-	portalProfilePhotoURL             string
-	teamProfilePhotoURL               string
-	teamProfilePhotoLoaded            string
-	teamProfilePhotoBusy              bool
-	teamProfilePhotoError             string
-	teamProfilePhotoConfirm           bool
-	portalProfilePhotoBusy            bool
-	portalProfilePhotoError           string
-	portalProfilePhotoNotice          string
-	portalProfilePhotoLoaded          string
-	portalProfilePhotoConfirm         bool
-	portalProfileOpen                 bool
-	portalProfileForm                 customerProfileForm
-	portalProfileBusy                 bool
-	portalProfileNotice               string
-	portalProfileSaved                bool
-	portalProfileCEPLooking           bool
-	portalProfileCEPGeneration        uint64
-	portalProfileCEPMessage           string
-	portalProfileCEPSuggestion        *cep.Address
-	portalPasswordOpen                bool
-	portalPassword                    string
-	portalPasswordConfirm             string
-	portalPasswordBusy                bool
-	portalPasswordError               string
-	portalPasswordNotice              string
-	portalApplianceOpen               bool
-	portalApplianceBrand              string
-	portalApplianceModel              string
-	portalApplianceBTUs               string
-	portalApplianceType               string
-	portalApplianceRoom               string
-	portalApplianceBusy               bool
-	portalApplianceFeedback           string
-	portalApplianceSaved              bool
-	budgetToSign                      map[string]any
-	budgetSignature                   string
-	budgetBusy                        bool
-	budgetFeedback                    string
-	budgetDecline                     map[string]any
-	fullName                          string
-	whatsapp                          string
-	address                           string
-	neighborhood                      string
-	city                              string
-	postalCode                        string
-	signupPostalLoading               bool
-	signupPostalGeneration            uint64
-	signupPostalMessage               string
-	signupPostalSuggestion            *cep.Address
-	authMode                          string
-	authOpen                          bool
-	recoveryOpen                      bool
-	recoveryRequired                  bool
-	recoveryDone                      bool
-	authBusy                          bool
-	refreshingSession                 bool
-	authError                         string
-	authSuccess                       string
-	authNotice                        string
-	session                           *supabase.AuthSession
-	caller                            *supabase.Caller
+	// teamFocusSectionOnMount moves keyboard focus to the new section
+	// heading after a navigation (A-01). Set by selectTeamSection and
+	// consumed (cleared) by teamSectionHeading.OnMount.
+	teamFocusSectionOnMount     bool
+	teamQueueSection            string
+	teamQueueFilter             string
+	teamQueueSearch             string
+	teamQueueSelectedKey        string
+	teamRequestFilter           string
+	teamRequestSearch           string
+	teamCustomerSearch          string
+	teamCustomerExpandedID      string
+	teamCustomerForm            *teamCustomerForm
+	teamCustomerReturnToBudget  bool
+	teamCustomerTemporaryAccess *teamCustomerTemporaryAccess
+	teamCustomerAccessCopied    bool
+	teamCustomerAccessNotice    string
+	teamApplianceForm           *teamApplianceForm
+	teamPhotoApplianceID        string
+	teamAppliancePhotos         []appliancePhoto
+	teamPhotoNotice             string
+	teamPhotoBusy               bool
+	teamHistoryApplianceID      string
+	teamHistoryForm             *teamHistoryForm
+	teamHistoryRows             []map[string]any
+	teamHistoryLegacyRows       []map[string]any
+	teamHistoryNotice           string
+	teamServiceDetail           map[string]any
+	teamServiceReceiptEdit      bool
+	teamServiceDeleteNotice     string
+	teamServicePhotoID          string
+	teamServicePhotos           []appliancePhoto
+	teamServicePhotoBusy        bool
+	teamServicePhotoNotice      string
+	teamServiceWhatsAppURL      string
+	teamPDFBusy                 bool
+	teamPDFNotice               string
+	teamServiceEdit             *teamServiceEditForm
+	teamCalendarConnected       bool
+	teamCalendarLastSync        string
+	teamCalendarBusy            bool
+	teamCalendarNotice          string
+	authLifecycleStop           func()
+	notificationLifecycleStop   func()
+	teamAgendaMonth             string
+	teamAgendaView              string
+	teamAgendaStatus            string
+	teamAgendaWeek              string
+	pushBusy                    bool
+	pushChecking                bool
+	pushEnabled                 bool
+	pushNotice                  string
+	localNotificationsEnabled   bool
+	locationBusy                bool
+	locationCoordinates         string
+	locationAccuracy            string
+	locationNotice              string
+	teamCustomerNotice          string
+	teamCustomerConfirm         string
+	teamCustomerActionSaving    bool
+	teamBackupPending           string
+	teamBackupRestoreBusy       bool
+	teamLoading                 bool
+	teamMutationRetryScheduled  bool
+	teamError                   string
+	teamLoadedFor               string
+	teamScheduleServiceID       string
+	teamScheduleDate            string
+	teamScheduleTime            string
+	teamCallScheduleServiceID   string
+	teamCallScheduleDate        string
+	teamCallScheduleTime        string
+	teamCallScheduleNotes       string
+	teamCallScheduleMessage     string
+	teamScheduleSaving          bool
+	teamNewAppointment          *teamAppointmentForm
+	teamNewAppointmentSaving    bool
+	teamNewAppointmentNotice    string
+	teamDirectServiceForm       *teamDirectServiceForm
+	teamDirectServiceSaving     bool
+	teamStartServiceForm        *teamStartServiceForm
+	teamStartServiceSaving      bool
+	teamCancelServiceID         string
+	teamCancelSaving            bool
+	teamActionMessage           string
+	teamProfile                 domain.TechnicianProfile
+	teamCatalogForm             *teamCatalogForm
+	teamCatalogSaving           bool
+	teamCatalogNotice           string
+	teamCatalogConfirmKey       string
+	teamSettingsOpen            bool
+	teamSettingsForm            *teamSettingsForm
+	teamSettingsSaving          bool
+	teamSettingsNotice          string
+	teamEmailGoogleConnected    bool
+	teamEmailGoogleReady        bool
+	teamEmailGoogleAccount      string
+	teamEmailBusy               bool
+	teamEmailNotice             string
+	teamWhatsAppStatus          map[string]any
+	teamWhatsAppQR              string
+	teamWhatsAppPairing         string
+	teamWhatsAppPhone           string
+	teamWhatsAppBusy            bool
+	teamWhatsAppNotice          string
+	teamWhatsAppConfirm         string
+	teamWhatsAppMetaExpanded    bool
+	teamWhatsAppGeneration      uint64
+	teamWhatsAppSaved           bool
+	teamInboxMessages           []map[string]any
+	teamInboxBusy               bool
+	teamInboxLoaded             bool
+	teamInboxNotice             string
+	teamInboxReplyID            string
+	teamInboxReplyText          string
+	teamInboxReplyBusy          bool
+	teamCalendarFeedTokens      []map[string]any
+	teamCalendarFeedBusy        bool
+	teamCalendarFeedLoaded      bool
+	teamCalendarFeedNotice      string
+	teamMessageKey              string
+	teamMessageDraft            string
+	teamMessageInterval         string
+	teamMessageSaving           bool
+	teamMessageNotice           string
+	teamCompletion              *teamCompletionForm
+	teamReceiptURL              string
+	portalRequestType           string
+	portalRequestProblem        string
+	portalRequestNotes          string
+	portalRequestDate           string
+	portalRequestAppliance      string
+	portalRequestBusy           bool
+	portalRequestFeedback       string
+	portalRequestOpen           bool
+	portalProfilePhotoURL       string
+	teamProfilePhotoURL         string
+	teamProfilePhotoLoaded      string
+	teamProfilePhotoBusy        bool
+	teamProfilePhotoError       string
+	teamProfilePhotoConfirm     bool
+	portalProfilePhotoBusy      bool
+	portalProfilePhotoError     string
+	portalProfilePhotoNotice    string
+	portalProfilePhotoLoaded    string
+	portalProfilePhotoConfirm   bool
+	portalProfileOpen           bool
+	portalProfileForm           customerProfileForm
+	portalProfileBusy           bool
+	portalProfileNotice         string
+	portalProfileSaved          bool
+	portalProfileCEPLooking     bool
+	portalProfileCEPGeneration  uint64
+	portalProfileCEPMessage     string
+	portalProfileCEPSuggestion  *cep.Address
+	portalPasswordOpen          bool
+	portalPassword              string
+	portalPasswordConfirm       string
+	portalPasswordBusy          bool
+	portalPasswordError         string
+	portalPasswordNotice        string
+	portalApplianceOpen         bool
+	portalApplianceBrand        string
+	portalApplianceModel        string
+	portalApplianceBTUs         string
+	portalApplianceType         string
+	portalApplianceRoom         string
+	portalApplianceBusy         bool
+	portalApplianceFeedback     string
+	portalApplianceSaved        bool
+	budgetToSign                map[string]any
+	budgetSignature             string
+	budgetBusy                  bool
+	budgetFeedback              string
+	portalPDFBusy               bool
+	portalPDFNotice             string
+	budgetDecline               map[string]any
+	fullName                    string
+	whatsapp                    string
+	address                     string
+	neighborhood                string
+	city                        string
+	postalCode                  string
+	signupPostalLoading         bool
+	signupPostalGeneration      uint64
+	signupPostalMessage         string
+	signupPostalSuggestion      *cep.Address
+	authMode                    string
+	authOpen                    bool
+	recoveryOpen                bool
+	recoveryRequired            bool
+	recoveryDone                bool
+	authBusy                    bool
+	refreshingSession           bool
+	authError                   string
+	authSuccess                 string
+	authNotice                  string
+	session                     *supabase.AuthSession
+	caller                      *supabase.Caller
 }
 
 func (p *serviceCatalogPage) Render() app.UI {
@@ -282,9 +301,9 @@ func (p *serviceCatalogPage) Render() app.UI {
 	}
 	headerItems := []app.UI{}
 	brand := app.Div().Class("brand").Body(
-		app.Img().Src("/web/icon-192.png").Alt("InovarApp").Class("brand__mark"),
+		app.Img().Src("/web/icon-192.png").Alt(brandName).Class("brand__mark"),
 		app.Div().Body(
-			app.P().Class("brand__name").Body(app.Text("INOVAR APP")),
+			app.P().Class("brand__name").Body(app.Text(brandWordmark)),
 			app.P().Class("brand__subtitle").Body(app.Text("REFRIGERAÇÃO & CLIMATIZAÇÃO")),
 		),
 	)
@@ -317,7 +336,7 @@ func (p *serviceCatalogPage) Render() app.UI {
 		if p.caller == nil {
 			workspace = append(workspace, app.Section().Class("guest-welcome").Body(
 				app.Div().Class("guest-welcome__brand").Body(
-					app.Img().Src("/web/icon-192.png").Alt("InovarApp").Class("guest-welcome__mark"),
+					app.Img().Src("/web/icon-192.png").Alt(brandName).Class("guest-welcome__mark"),
 					app.Div().Body(app.Strong().Body(app.Text("INOVAR")), app.Span().Body(app.Text("REFRIGERAÇÃO"))),
 				),
 				app.H1().Class("guest-welcome__title").Body(app.Text("Bem-vindo ao InovarApp")),
@@ -338,7 +357,7 @@ func (p *serviceCatalogPage) Render() app.UI {
 	if p.caller != nil && (p.caller.Role == domain.RoleTechnician || p.caller.Role == domain.RoleAdmin) {
 		workspace = append(workspace, p.teamOperationsSection())
 	}
-	body := []app.UI{header, app.Main().Class("workspace").Body(workspace...)}
+	body := []app.UI{app.A().Class("skip-link").Href("#main-content").Body(app.Text("Pular para o conteúdo")), header, app.Main().ID("main-content").Class("workspace").Body(workspace...)}
 	if p.teamCustomerForm != nil {
 		body = append(body, p.teamCustomerDialog())
 	}
@@ -347,6 +366,9 @@ func (p *serviceCatalogPage) Render() app.UI {
 	}
 	if p.teamCustomerConfirm != "" {
 		body = append(body, teamCustomerActionDialog(p, p.teamCustomerConfirm))
+	}
+	if p.teamBackupPending != "" {
+		body = append(body, p.teamBackupRestoreDialog())
 	}
 	if p.teamCustomerTemporaryAccess != nil {
 		body = append(body, p.teamCustomerTemporaryAccessDialog())
@@ -359,6 +381,8 @@ func (p *serviceCatalogPage) Render() app.UI {
 	}
 	if p.notificationToastTitle != "" {
 		body = append(body, p.notificationToast())
+	} else if p.teamActionMessage != "" {
+		body = append(body, p.teamActionToast())
 	}
 	if p.recoveryOpen {
 		body = append(body, p.passwordRecoveryModal())
@@ -396,15 +420,27 @@ func registerServerHandlers() http.Handler {
 	})
 	mux.Handle("/downloads/", downloadsFilesHandler())
 	mux.Handle("/", newAppHandler())
-	return mobileCORSMiddleware(mux)
+	return requestIDMiddleware(mobileCORSMiddleware(rateLimitAPIMiddleware(mux, apiRateLimiter)))
 }
 
 // NewAPIHandler builds the Go HTTP API without the HTML/WASM shell, allowing
 // serverless hosts to expose the same handlers independently of the UI.
+//
+// Cold start (O-02, investigado 2026-12-08): a alavanca em código é a região
+// gru1 (O-05, vercel.json); TTFB e cold start NÃO são mensuráveis a partir
+// do repo — medir no painel da Vercel (projeto inovarapp → Observability →
+// função api/go: duração de init e contagem de cold starts). O cron diário
+// da Vercel (12:00 UTC, /api/cron/alertas) atinge a mesma função uma vez
+// por dia e a aquece incidentalmente — não é um warmer por desenho.
+// Custo por invocação conhecido e NÃO corrigido aqui: api/go.go constrói um
+// handler novo a cada request (mux + cliente Supabase). Não há cache do
+// handler porque o env é lido na construção e os testes dependem de
+// handlers novos por env (api_health_test.go usa t.Setenv + NewAPIHandler);
+// cachear exigiria invalidação por snapshot de env.
 func NewAPIHandler() http.Handler {
 	mux := http.NewServeMux()
 	registerAPIHandlers(mux)
-	return mobileCORSMiddleware(mux)
+	return requestIDMiddleware(mobileCORSMiddleware(rateLimitAPIMiddleware(mux, apiRateLimiter)))
 }
 
 func registerAPIHandlers(mux *http.ServeMux) {
@@ -420,7 +456,34 @@ func registerAPIHandlers(mux *http.ServeMux) {
 			writeAPIJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "Método não permitido"})
 			return
 		}
-		writeAPIJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+		android, ios := nativePushStatus()
+		web := "disabled"
+		if configuredValue("VAPID_PUBLIC_KEY") != "" && configuredValue("VAPID_PRIVATE_KEY") != "" {
+			web = "configured"
+		}
+		// Sondas de banco e WhatsApp em paralelo (O-27): cada uma tem
+		// timeout de 2 s e o health nunca trava por integração fora do ar.
+		type probeResult struct {
+			name  string
+			state string
+		}
+		probeChannel := make(chan probeResult, 2)
+		go func() { probeChannel <- probeResult{"database", healthDatabaseStatus()} }()
+		go func() { probeChannel <- probeResult{"whatsapp", healthWhatsAppStatus()} }()
+		health := apiHealthResponse{
+			Status: "ok",
+			Push:   apiPushStatus{Android: android, IOS: ios, Web: web},
+			Cron:   healthCronStatus(),
+		}
+		for i := 0; i < 2; i++ {
+			probe := <-probeChannel
+			if probe.name == "database" {
+				health.Database = probe.state
+			} else {
+				health.WhatsApp = probe.state
+			}
+		}
+		writeAPIJSON(w, http.StatusOK, health)
 	})
 	mux.HandleFunc("/api/version", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -462,15 +525,35 @@ func registerAPIHandlers(mux *http.ServeMux) {
 		EmailFrom:   configuredValue("EMAIL_FROM"),
 	})
 	mux.Handle("/api/backup", httpapi.BackupHandler{Supabase: accountsClient})
+	// O-18: fallback Gmail SMTP (EMAIL_GMAIL_USER/EMAIL_GMAIL_PASS, senha
+	// de app legada) MANTIDO de propósito — o dono ainda não conectou o
+	// OAuth do Google (P1-4) e o SMTP é hoje o único canal de e-mail
+	// garantido em produção. NÃO remover antes de: (1) o OAuth ser
+	// conectado nas Configurações e o refresh token estar armazenado;
+	// (2) um envio real via OAuth (ou Resend) ser confirmado em produção;
+	// (3) remover as duas leituras aqui (linhas abaixo e EmailDefaults
+	// do cronHandler) e em cmd/cron/main.go, e o caminho SMTP em
+	// core/adapter/email. Ver também o teste
+	// TestEmailHandlerUsesLegacyAppPasswordOnlyBeforeGoogleMigration.
 	mux.Handle("/api/email", httpapi.EmailHandler{Supabase: accountsClient, Sender: mailadapter.ConfiguredSender{}, Defaults: mailadapter.Config{
 		Username: configuredValue("EMAIL_GMAIL_USER"), Password: configuredValue("EMAIL_GMAIL_PASS"),
 		GoogleClientID: configuredValue("GOOGLE_CLIENT_ID"), GoogleClientSecret: configuredValue("GOOGLE_CLIENT_SECRET"),
 	}})
+	// Serverless sender (Fase 3, W-01): quando WHATSAPP_DB_DSN existe, o
+	// envio sai direto da Vercel via whatsmeow, sem o Render. A mesma
+	// instância atende o dreno da fila e o status/saúde da sessão, para
+	// que o estado da conexão e o intervalo mínimo entre conexões sejam
+	// compartilhados. Sem a DSN, segue o transporte HTTP legado (Render).
+	directSender := directWhatsAppSender()
+	queueSender := whatsapp.MessageSender(whatsapp.Sender{})
+	if directSender != nil {
+		queueSender = directSender
+	}
 	cronHandler := alertcron.Handler{
 		Supabase: accountsClient, Secret: configuredValue("CRON_SECRET"),
 		Months: configuredInt("ALERTA_MESES", 3), MaxLateDays: configuredInt("ALERTA_MAX_ATRASO_DIAS", 180),
 		WhatsAppDefaults: serverWhatsAppConfig(),
-		QueueSender:      whatsapp.Sender{},
+		QueueSender:      queueSender,
 		EmailDefaults:    mailadapter.Config{APIKey: configuredValue("EMAIL_API_KEY"), From: configuredValue("EMAIL_FROM"), Username: configuredValue("EMAIL_GMAIL_USER"), Password: configuredValue("EMAIL_GMAIL_PASS"), GoogleClientID: configuredValue("GOOGLE_CLIENT_ID"), GoogleClientSecret: configuredValue("GOOGLE_CLIENT_SECRET")},
 		PushDefaults:     webpush.Sender{PublicKey: configuredValue("VAPID_PUBLIC_KEY"), PrivateKey: configuredValue("VAPID_PRIVATE_KEY"), Subject: configuredValue("VAPID_SUBJECT")},
 	}
@@ -496,8 +579,15 @@ func registerAPIHandlers(mux *http.ServeMux) {
 	mux.Handle("/api/orcamento-whatsapp", httpapi.BudgetWhatsAppHandler{Supabase: accountsClient, Sender: whatsapp.Sender{}, Defaults: serverWhatsAppConfig()})
 	mux.Handle("/api/documentos", httpapi.DocumentsHandler{Supabase: accountsClient})
 	mux.Handle("/api/notificacoes", httpapi.NotificationsHandler{Supabase: accountsClient, AndroidSender: androidPushSender, IOSSender: iosPushSender, Sender: webPushSender})
-	mux.Handle("/api/whatsapp", httpapi.WhatsAppHandler{Supabase: accountsClient, Sender: whatsapp.Sender{}, Defaults: serverWhatsAppConfig()})
+	mux.Handle("/api/whatsapp", httpapi.WhatsAppHandler{Supabase: accountsClient, Sender: whatsapp.Sender{}, Defaults: serverWhatsAppConfig(), Direct: directSender})
 	mux.Handle("/api/whatsapp/fila", whatsappqueue.HTTPHandler{Supabase: accountsClient, SyncMaintenance: cronHandler.SyncMaintenance})
+	// Inbox (Fase 3, W-08): the Go service posts message.received
+	// webhooks here (HMAC with WHATSAPP_WEBHOOK_SECRET, same value as
+	// WEBHOOK_SECRET on the service); the team reads them back at
+	// /api/whatsapp/recebidas. Both need the whatsapp_received_messages
+	// table (migration pending — see the Fase 3 report).
+	mux.Handle("/api/whatsapp/webhook", httpapi.WhatsAppWebhookHandler{Supabase: accountsClient, WebhookSecret: configuredValue("WHATSAPP_WEBHOOK_SECRET")})
+	mux.Handle("/api/whatsapp/recebidas", httpapi.WhatsAppInboxHandler{Supabase: accountsClient})
 	mux.Handle("/d/", httpapi.ShortDocumentHandler{Supabase: accountsClient})
 	mux.HandleFunc("/api/calendario-ics", func(w http.ResponseWriter, r *http.Request) {
 		client, err := serverSupabaseClient()
@@ -509,6 +599,26 @@ func registerAPIHandlers(mux *http.ServeMux) {
 	})
 	mux.Handle("/api/calendario-ics/token", httpapi.CalendarFeedTokensHandler{Supabase: accountsClient})
 
+}
+
+// apiHealthResponse é o corpo de /api/health. Push traz o estado do push
+// por plataforma (O-20): "disabled" (sem credenciais), "configured"
+// (sender pronto) ou "error" (credenciais presentes mas inválidas).
+// Database, WhatsApp e Cron (O-27): "disabled" (não configurado),
+// "configured" (configurado, sem sonda — cron), "ok" (sonda 2xx) ou
+// "unreachable" (configurado mas a sonda falhou).
+type apiHealthResponse struct {
+	Status   string        `json:"status"`
+	Push     apiPushStatus `json:"push"`
+	Database string        `json:"database"`
+	WhatsApp string        `json:"whatsapp"`
+	Cron     string        `json:"cron"`
+}
+
+type apiPushStatus struct {
+	Android string `json:"android"`
+	IOS     string `json:"ios"`
+	Web     string `json:"web"`
 }
 
 // apiVersionResponse é o corpo de /api/version. Commit vazio é omitido
@@ -547,6 +657,25 @@ func RunBrowser() {
 	app.RunWhenOnBrowser()
 }
 
+// brandNavy é a única constante do azul de marca (L-07): ThemeColor e
+// BackgroundColor do shell, o manifest público, o theme-color das páginas
+// estáticas e a variável CSS --brand-navy em inovar.css usam este valor.
+// Os azuis divergentes #071124 e #0b1329 foram eliminados.
+const brandNavy = "#0B2D4E"
+
+// Apresentação da marca (L-10): uma única fonte para cada forma do nome.
+// brandName é o produto; brandCompany é a empresa; brandWordmark é o
+// logotipo em caixa alta do cabeçalho e do diálogo de login, sempre
+// acompanhado do subtítulo "REFRIGERAÇÃO & CLIMATIZAÇÃO";
+// brandCompanyUpper é a empresa em caixa alta, só para eyebrows
+// ("SEÇÃO • INOVAR REFRIGERAÇÃO").
+const (
+	brandName         = "InovarApp"
+	brandCompany      = "Inovar Refrigeração"
+	brandWordmark     = "INOVAR APP"
+	brandCompanyUpper = "INOVAR REFRIGERAÇÃO"
+)
+
 func newAppHandler() *app.Handler {
 	appVersion := frontendAssetVersion(webRoot(), configuredValue("APP_VERSION"))
 	resources := newPWAResources(webRoot(), appVersion)
@@ -560,7 +689,22 @@ func newAppHandler() *app.Handler {
 	// JSON-LD da organização (logo nas buscas): a marca já existe no repo
 	// (favicon.svg / icon-512.png — floco amarelo sobre #0B2D4E); nenhum
 	// logo novo foi desenhado. A URL do logo é absoluta e servida pelo app.
-	organizationJSONLD := `<script type="application/ld+json">{"@context":"https://schema.org","@type":"Organization","name":"Inovar Refrigeração","url":"https://` + domain + `/","logo":"https://` + domain + `/web/icon-512.png","description":"Portal técnico e do cliente da Inovar Refrigeração: serviços, orçamentos com assinatura digital, histórico e garantias."}</script>`
+	organizationJSONLD := `<script type="application/ld+json">{"@context":"https://schema.org","@type":"Organization","name":"` + brandCompany + `","url":"https://` + domain + `/","logo":"https://` + domain + `/web/icon-512.png","description":"Portal técnico e do cliente da ` + brandCompany + `: serviços, orçamentos com assinatura desenhada, histórico e garantias."}</script>`
+	// Metas sociais (L-01): o go-app não emite twitter:card, og:site_name,
+	// og:locale nem canonical, então vão em RawHeaders com URLs absolutas
+	// montadas a partir do mesmo domínio canônico de og:url/og:image.
+	// A imagem é a composição 1200×630 gerada a partir do logo de marca
+	// (scripts/generate-og-image.py); summary_large_image exige 1200×630.
+	// O favicon.ico (L-06) vai aqui porque o go-app só linka o SVG:
+	// o .ico é o fallback para navegadores/leitores que não usam SVG.
+	socialMeta := `<meta name="twitter:card" content="summary_large_image">` + "\n" +
+		`<link rel="icon" type="image/x-icon" href="/favicon.ico">` + "\n" +
+		`<meta name="twitter:title" content="` + brandName + ` • ` + brandCompany + `">` + "\n" +
+		`<meta name="twitter:description" content="Portal técnico e do cliente da Inovar: serviços, orçamentos com assinatura desenhada, histórico e garantias.">` + "\n" +
+		`<meta name="twitter:image" content="https://` + domain + `/web/og-image.png">` + "\n" +
+		`<meta property="og:site_name" content="` + brandCompany + `">` + "\n" +
+		`<meta property="og:locale" content="pt_BR">` + "\n" +
+		`<link rel="canonical" href="https://` + domain + `/">`
 	// Vercel Web Analytics + Speed Insights (Hobby: 50.000 eventos/mês
 	// e 10.000 eventos/30 dias). Os scripts vão em RawHeaders, NÃO em
 	// Scripts: o go-app inclui Scripts no pré-cache do service worker
@@ -574,8 +718,8 @@ func newAppHandler() *app.Handler {
 	// continua necessário (ação no painel, sem redeploy obrigatório).
 	vercelAnalyticsScripts := `<script src="/_vercel/insights/script.js" defer></script>` + "\n" + `<script src="/_vercel/speed-insights/script.js" defer></script>`
 	return &app.Handler{
-		Name:      "InovarApp • Inovar Refrigeração",
-		ShortName: "InovarApp",
+		Name:      brandName + " • " + brandCompany,
+		ShortName: brandName,
 		Icon: app.Icon{
 			Default: "/web/icon-192.png",
 			Large:   "/web/icon-512.png",
@@ -587,18 +731,19 @@ func newAppHandler() *app.Handler {
 			// que declara o icon-512-maskable.png dedicado como maskable.
 			Maskable: "/web/apple-touch-icon.png",
 		},
-		Title:       "InovarApp • Inovar Refrigeração",
-		Description: "Portal técnico e do cliente da Inovar: serviços, orçamentos com assinatura digital, histórico e garantias.",
-		Author:      "Inovar Refrigeração",
+		Title:       brandName + " • " + brandCompany,
+		Description: "Portal técnico e do cliente da Inovar: serviços, orçamentos com assinatura desenhada, histórico e garantias.",
+		Author:      brandCompany,
 		// Domain/Image preenchem og:url e og:image (antes ficavam
 		// literalmente "https://" porque Domain e Image eram vazios).
+		// Image é a composição OG 1200×630 (L-01), não o ícone 512×512.
 		Domain:            domain,
-		Image:             "/web/icon-512.png",
+		Image:             "/web/og-image.png",
 		Lang:              "pt-BR",
-		ThemeColor:        "#0B2D4E",
-		RawHeaders:        []string{organizationJSONLD, vercelAnalyticsScripts},
-		BackgroundColor:   "#0B2D4E",
-		LoadingLabel:      "Carregando InovarApp…",
+		ThemeColor:        brandNavy,
+		RawHeaders:        []string{organizationJSONLD, socialMeta, vercelAnalyticsScripts},
+		BackgroundColor:   brandNavy,
+		LoadingLabel:      "Carregando " + brandName + "…",
 		WasmContentLength: webAssemblyContentLength(),
 		Styles:            []string{resources.Resolve("/web/inovar.css")},
 		Scripts: []string{

@@ -168,6 +168,16 @@ func (p *serviceCatalogPage) openNewTeamBudgetForm(customerID string) app.EventH
 }
 
 func (p *serviceCatalogPage) teamBudgetWizardDialog(f *teamBudgetForm) app.UI {
+	const dialogID = "team-budget-wizard-dialog"
+	back := func(ctx app.Context, event app.Event) {
+		event.PreventDefault()
+		if f.WizardStep == "select-client" {
+			f.WizardStep = "client-choice"
+		} else {
+			p.teamBudgetForm = nil
+		}
+		ctx.Update()
+	}
 	content := []app.UI{app.P().Class("portal-section__intro team-budget-wizard-intro").Body(app.Text("Crie uma proposta completa em poucos passos. Os valores são definidos por você."))}
 	switch f.WizardStep {
 	case "client-choice":
@@ -224,23 +234,16 @@ func (p *serviceCatalogPage) teamBudgetWizardDialog(f *teamBudgetForm) app.UI {
 	case "new-client":
 		content = append(content, app.P().Class("portal-section__empty").Body(app.Text("Conclua o cadastro do cliente para continuar com os itens do orçamento.")))
 	}
-	back := app.Button().Class("auth-link").Type("button").OnClick(func(ctx app.Context, event app.Event) {
-		event.PreventDefault()
-		if f.WizardStep == "select-client" {
-			f.WizardStep = "client-choice"
-		} else {
-			p.teamBudgetForm = nil
-		}
-		ctx.Update()
-	}).Body(app.Text(func() string {
+	backButton := app.Button().Class("auth-link").Type("button").OnClick(back).Body(app.Text(func() string {
 		if f.WizardStep == "select-client" {
 			return "Voltar"
 		}
 		return "Cancelar"
 	}()))
-	content = append(content, app.Div().Class("portal-budget__actions team-budget-wizard-actions").Body(back))
-	return app.Div().Class("auth-backdrop team-budget-backdrop").Body(app.Div().Class("auth-dialog team-budget-dialog team-budget-wizard").Role("dialog").Body(
-		app.H2().Class("auth-dialog__title").Body(app.Text("Novo orçamento")),
+	content = append(content, app.Div().Class("portal-budget__actions team-budget-wizard-actions").Body(backButton))
+	return app.Div().Class("auth-backdrop team-budget-backdrop").OnClick(dialogBackdropClick(back)).Body(app.Div().Class("auth-dialog team-budget-dialog team-budget-wizard").ID(dialogID).Role("dialog").Attr("aria-modal", "true").Attr("aria-labelledby", dialogTitleID(dialogID)).TabIndex(-1).OnKeyDown(dialogKeyHandler(dialogID, back)).Body(
+		&dialogFocusAnchor{dialogID: dialogID},
+		app.H2().ID(dialogTitleID(dialogID)).Class("auth-dialog__title").Body(app.Text("Novo orçamento")),
 		app.Div().Class("team-budget-wizard-content").Body(content...),
 	))
 }
@@ -263,8 +266,15 @@ func (p *serviceCatalogPage) teamBudgetPromptDialog() app.UI {
 		return app.Div()
 	}
 	number := firstNonEmptyBudget(prompt.Budget.Number, "em aberto")
-	return app.Div().Class("auth-backdrop").Style("z-index", "95").Body(app.Div().Class("auth-dialog team-budget-prompt-dialog").Role("dialog").Body(
-		app.H2().Class("auth-dialog__title").Body(app.Text("Orçamento pendente encontrado")),
+	const dialogID = "team-budget-prompt-dialog"
+	closeDialog := func(ctx app.Context, event app.Event) {
+		event.PreventDefault()
+		p.teamBudgetPrompt = nil
+		ctx.Update()
+	}
+	return app.Div().Class("auth-backdrop").Style("z-index", "95").OnClick(dialogBackdropClick(closeDialog)).Body(app.Div().Class("auth-dialog team-budget-prompt-dialog").ID(dialogID).Role("dialog").Attr("aria-modal", "true").Attr("aria-labelledby", dialogTitleID(dialogID)).TabIndex(-1).OnKeyDown(dialogKeyHandler(dialogID, closeDialog)).Body(
+		&dialogFocusAnchor{dialogID: dialogID},
+		app.H2().ID(dialogTitleID(dialogID)).Class("auth-dialog__title").Body(app.Text("Orçamento pendente encontrado")),
 		app.P().Class("auth-dialog__intro").Body(app.Text(fmt.Sprintf("Este cliente já tem o orçamento %s (R$ %.2f).", number, prompt.Budget.FinalValue))),
 		app.P().Class("auth-dialog__intro").Body(app.Text("Edite a proposta existente ou escolha gerar um novo orçamento.")),
 		app.Div().Class("portal-budget__actions").Body(
@@ -275,7 +285,7 @@ func (p *serviceCatalogPage) teamBudgetPromptDialog() app.UI {
 				p.openEditTeamBudget(budget)(ctx, event)
 			}).Body(app.Text("Editar orçamento existente")),
 			app.Button().Class("auth-link").Type("button").OnClick(p.openNewTeamBudgetForm(prompt.ClientID)).Body(app.Text("Gerar um novo orçamento")),
-			app.Button().Class("auth-link").Type("button").OnClick(func(ctx app.Context, event app.Event) { event.PreventDefault(); p.teamBudgetPrompt = nil; ctx.Update() }).Body(app.Text("Fechar")),
+			app.Button().Class("auth-link").Type("button").OnClick(closeDialog).Body(app.Text("Fechar")),
 		),
 	))
 }
@@ -631,6 +641,12 @@ func (p *serviceCatalogPage) teamBudgetDialog() app.UI {
 	if f == nil {
 		return app.Div()
 	}
+	const dialogID = "team-budget-dialog"
+	closeDialog := func(ctx app.Context, event app.Event) {
+		event.PreventDefault()
+		p.teamBudgetForm = nil
+		ctx.Update()
+	}
 	if f.Wizard && f.WizardStep != "items" {
 		return p.teamBudgetWizardDialog(f)
 	}
@@ -646,8 +662,10 @@ func (p *serviceCatalogPage) teamBudgetDialog() app.UI {
 		ctx.Update()
 	}).Body(clientOptions...)
 	clientLabel := "Cliente"
+	lockedSuffix := ""
 	if f.ID != "" {
 		clientLabel = "Cliente (não pode ser alterado após a emissão)"
+		lockedSuffix = " (não pode ser alterado após a emissão)"
 	}
 	fields := []app.UI{}
 	if f.Wizard {
@@ -668,8 +686,8 @@ func (p *serviceCatalogPage) teamBudgetDialog() app.UI {
 				app.Label().Class("auth-field team-budget-field").Body(app.Text("WhatsApp / telefone para contato"), app.Input().Type("tel").Value(f.ClientPhone).OnChange(p.ValueTo(&f.ClientPhone))),
 			),
 			app.Div().Class("team-budget-form-grid").Body(
-				app.Label().Class("auth-field team-budget-field").Body(app.Text("Equipamento"), app.Input().Value(f.Equipment).Disabled(f.ID != "").OnChange(p.ValueTo(&f.Equipment))),
-				app.Label().Class("auth-field team-budget-field").Body(app.Text("Descrição do equipamento"), app.Input().Value(f.Description).Disabled(f.ID != "").OnChange(p.ValueTo(&f.Description))),
+				app.Label().Class("auth-field team-budget-field").Body(app.Text("Equipamento"+lockedSuffix), app.Input().Value(f.Equipment).Disabled(f.ID != "").OnChange(p.ValueTo(&f.Equipment))),
+				app.Label().Class("auth-field team-budget-field").Body(app.Text("Descrição do equipamento"+lockedSuffix), app.Input().Value(f.Description).Disabled(f.ID != "").OnChange(p.ValueTo(&f.Description))),
 			),
 		)
 	}
@@ -686,7 +704,7 @@ func (p *serviceCatalogPage) teamBudgetDialog() app.UI {
 				label := strings.TrimSpace(portalText(appliance["marca"]) + " " + portalText(appliance["modelo"]) + " • " + portalText(appliance["btus"]) + " BTUs • " + portalText(appliance["ambiente"]))
 				options = append(options, app.Option().Value(id).Body(app.Text(label)))
 			}
-			fields = append(fields, app.Label().Class("auth-field team-budget-field").Body(app.Text("Aparelho vinculado"), app.Select().Attr("value", f.ApplianceID).Disabled(f.ID != "").OnChange(func(ctx app.Context, event app.Event) {
+			fields = append(fields, app.Label().Class("auth-field team-budget-field").Body(app.Text("Aparelho vinculado"+lockedSuffix), app.Select().Attr("value", f.ApplianceID).Disabled(f.ID != "").OnChange(func(ctx app.Context, event app.Event) {
 				f.ApplianceID = event.Get("target").Get("value").String()
 				for _, appliance := range applianceMaps(selected) {
 					if portalText(appliance["id"]) == f.ApplianceID {
@@ -817,15 +835,25 @@ func (p *serviceCatalogPage) teamBudgetDialog() app.UI {
 	)
 	formBody := append([]app.UI{}, fields...)
 	formBody = append(formBody, formErrorNotice(f.Message))
-	formBody = append(formBody, app.Div().Class("portal-budget__actions").Body(app.Button().Class("auth-link").Type("button").Disabled(f.Saving).OnClick(func(ctx app.Context, event app.Event) { event.PreventDefault(); p.teamBudgetForm = nil }).Body(app.Text("Cancelar")), app.Button().Class("auth-submit").Type("submit").Disabled(f.Saving).Body(app.Text("Salvar orçamento"))))
-	return app.Div().Class("auth-backdrop team-budget-backdrop").Body(app.Div().Class("auth-dialog team-budget-dialog").Body(
-		app.H2().Class("auth-dialog__title").Body(app.Text(func() string {
+	saveButton := app.Button().Class("auth-submit").Type("submit").Disabled(f.Saving).Body(app.Text("Salvar orçamento"))
+	formBody = append(formBody, app.Div().Class("portal-budget__actions").Body(app.Button().Class("auth-link").Type("button").Disabled(f.Saving).OnClick(closeDialog).Body(app.Text("Cancelar")), saveButton))
+	if f.Saving {
+		saveButton.Attr("aria-describedby", "team-budget-save-hint")
+		formBody = append(formBody, disabledReasonHint("team-budget-save-hint", "Salvando orçamento...", true))
+	}
+	budgetForm := app.Form().Class("auth-form team-budget-form").OnSubmit(p.saveTeamBudget).Body(formBody...)
+	if f.Saving {
+		budgetForm.Attr("aria-busy", "true")
+	}
+	return app.Div().Class("auth-backdrop team-budget-backdrop").OnClick(dialogBackdropClick(closeDialog)).Body(app.Div().Class("auth-dialog team-budget-dialog").ID(dialogID).Role("dialog").Attr("aria-modal", "true").Attr("aria-labelledby", dialogTitleID(dialogID)).TabIndex(-1).OnKeyDown(dialogKeyHandler(dialogID, closeDialog)).Body(
+		&dialogFocusAnchor{dialogID: dialogID},
+		app.H2().ID(dialogTitleID(dialogID)).Class("auth-dialog__title").Body(app.Text(func() string {
 			if f.ID != "" {
 				return "Editar orçamento #" + f.Number
 			}
 			return "Criar novo orçamento"
 		}())),
-		app.Form().Class("auth-form team-budget-form").OnSubmit(p.saveTeamBudget).Body(formBody...),
+		budgetForm,
 	))
 }
 

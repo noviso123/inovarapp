@@ -22,8 +22,8 @@ func (p *serviceCatalogPage) compactMonthPicker(value string, destination *strin
 	}
 	names := []string{"Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"}
 	options := []app.UI{}
-	for y := last; y >= first; y-- {
-		for m := 12; m >= 1; m-- {
+	for y := first; y <= last; y++ {
+		for m := 1; m <= 12; m++ {
 			key := fmt.Sprintf("%04d-%02d", y, m)
 			options = append(options, app.Option().Value(key).Selected(key == value).Body(app.Text(fmt.Sprintf("%s / %d", names[m-1], y))))
 		}

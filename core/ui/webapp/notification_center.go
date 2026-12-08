@@ -79,20 +79,40 @@ func (p *serviceCatalogPage) registerLocalNotification(ctx app.Context, title, b
 }
 
 func (p *serviceCatalogPage) notificationToast() app.UI {
+	return p.notificationToastContent(p.notificationToastTitle, p.notificationToastText, func(ctx app.Context, event app.Event) {
+		event.PreventDefault()
+		p.notificationToastTitle, p.notificationToastText = "", ""
+		ctx.Update()
+	})
+}
+
+// teamActionToast surfaces the current team action message (save
+// confirmations, sync notices, errors) in the same global toast, so it is
+// announced (role="status") and visible in every team view (A-09). Closing
+// it clears the message; the next action shows a new toast.
+func (p *serviceCatalogPage) teamActionToast() app.UI {
+	return p.notificationToastContent("", p.teamActionMessage, func(ctx app.Context, event app.Event) {
+		event.PreventDefault()
+		p.teamActionMessage = ""
+		ctx.Update()
+	})
+}
+
+func (p *serviceCatalogPage) notificationToastContent(title, text string, onClose app.EventHandler) app.UI {
+	message := text
+	if title != "" {
+		message = title + " — " + text
+	}
 	return app.Div().Class("notification-toast").Role("status").Body(
-		app.Span().Class("notification-toast__icon").Body(app.Text("●")),
-		app.Span().Body(app.Text(p.notificationToastTitle+" — "+p.notificationToastText)),
-		app.Button().Class("notification-toast__close").Type("button").Title("Fechar aviso").OnClick(func(ctx app.Context, event app.Event) {
-			event.PreventDefault()
-			p.notificationToastTitle, p.notificationToastText = "", ""
-			ctx.Update()
-		}).Body(app.Text("×")),
+		app.Span().Class("notification-toast__icon").Attr("aria-hidden", "true").Body(app.Text("●")),
+		app.Span().Body(app.Text(message)),
+		app.Button().Class("notification-toast__close").Type("button").Title("Fechar aviso").Aria("label", "Fechar aviso").OnClick(onClose).Body(app.Text("×")),
 	)
 }
 
 func (p *serviceCatalogPage) notificationCenter() app.UI {
 	count := countUnreadNotifications(p.notifications)
-	icon := app.Span().Class("notification-center__bell").Body(app.Text("🔔"))
+	icon := app.Span().Class("notification-center__bell").Attr("aria-hidden", "true").Body(app.Text("🔔"))
 	buttonBody := []app.UI{icon}
 	if count > 0 {
 		label := itoaPhoto(count)
@@ -145,7 +165,7 @@ func (p *serviceCatalogPage) notificationCenter() app.UI {
 	visibleCount := 0
 	if len(p.notifications) == 0 {
 		rows = append(rows, app.Div().Class("notification-center__empty").Body(
-			app.Div().Class("notification-center__empty-icon").Body(app.Text("🔔")),
+			app.Div().Class("notification-center__empty-icon").Attr("aria-hidden", "true").Body(app.Text("🔔")),
 			app.Strong().Body(app.Text("Sua caixa está tranquila")),
 			app.P().Body(app.Text("Quando houver novidades sobre chamados, orçamentos ou serviços, elas aparecerão aqui.")),
 		))
