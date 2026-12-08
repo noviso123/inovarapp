@@ -188,3 +188,122 @@ func TestCalendarConnectConfirmsLinkedGoogleIdentityBeforeStoring(t *testing.T) 
 		t.Fatalf("connect status=%d response=%s encryptedStorage=%s", response.Code, response.Body.String(), saved)
 	}
 }
+
+func TestEventPayloadDefaultsAndInvalidInput(t *testing.T) {
+	// Hora vazia vira 09:00; descrição vazia usa o tipo; cliente sem nome vira "Cliente".
+	got, err := EventPayload(serviceRow{ID: "os-9", Type: "LIMPEZA", Status: "AGENDADO", ScheduledDate: "2026-11-02", ScheduledTime: ""}, customerRow{WhatsApp: "27999"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Summary != "Inovar: LIMPEZA — Cliente" || got.Start.DateTime != "2026-11-02T12:00:00Z" || got.End.DateTime != "2026-11-02T14:00:00Z" {
+		t.Fatalf("payload=%#v", got)
+	}
+	// Tipo vazio vira "Atendimento"; hora com segundos é truncada.
+	got, err = EventPayload(serviceRow{ID: "os-10", Status: "AGENDADO", ScheduledDate: "2026-11-02T00:00:00Z", ScheduledTime: "14:30:00"}, customerRow{Name: "Ana"})
+	if err != nil || got.Summary != "Inovar: Atendimento — Ana" || got.Start.DateTime != "2026-11-02T17:30:00Z" {
+		t.Fatalf("payload=%#v err=%v", got, err)
+	}
+	for _, bad := range []serviceRow{
+		{ID: "x", Status: "AGENDADO", ScheduledDate: "02/11/2026", ScheduledTime: "09:00"},
+		{ID: "x", Status: "AGENDADO", ScheduledDate: "2026-13-02", ScheduledTime: "09:00"},
+		{ID: "x", Status: "AGENDADO", ScheduledDate: "2026-11-02", ScheduledTime: "9h"},
+	} {
+		if _, err := EventPayload(bad, customerRow{}); err == nil {
+			t.Errorf("EventPayload(%#v) must fail", bad)
+		}
+	}
+}
+
+func TestEventIDIsDeterministicAndDistinct(t *testing.T) {
+	first, second := EventID("os-1"), EventID("os-1")
+	if first != second || len(first) != 46 || !strings.HasPrefix(first, "inovar") {
+		t.Fatalf("eventID=%q", first)
+	}
+	if EventID("os-1") == EventID("os-2") {
+		t.Error("different services must have different event IDs")
+	}
+}
+
+func TestSyncReturnsDisconnectedWithoutTouchingGoogle(t *testing.T) {
+	called := false
+	google := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		called = true
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+	})
+	for _, conn := range []*Connection{nil, {Disconnected: true}} {
+		result, err := Sync(t.Context(), nil, supabase.Caller{}, conn, google, "", "", time.Now())
+		if err != nil || result.Connected || result.Changed != 0 {
+			t.Fatalf("result=%#v err=%v", result, err)
+		}
+	}
+	if called {
+		t.Error("disconnected sync must not call Google")
+	}
+}
+
+func TestRefreshAccessTokenReusesValidTokenAndRefreshesExpired(t *testing.T) {
+	now := time.Now()
+	valid := &Connection{AccessToken: "still-valid", ExpiresAt: now.Add(time.Hour).UnixMilli(), RefreshToken: "r"}
+	if token, err := refreshAccessToken(t.Context(), nil, valid, "id", "secret", now, tokenURL); err != nil || token != "still-valid" {
+		t.Fatalf("token=%q err=%v", token, err)
+	}
+	// Sem refresh token e sem credenciais, expirou = pede reconexão.
+	expired := &Connection{AccessToken: "old", ExpiresAt: now.Add(-time.Hour).UnixMilli()}
+	if _, err := refreshAccessToken(t.Context(), nil, expired, "", "", now, tokenURL); err == nil || !strings.Contains(err.Error(), "Reconecte") {
+		t.Errorf("err=%v", err)
+	}
+	// Com refresh token, o endpoint renova e atualiza a conexão.
+	var gotForm string
+	google := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		body, _ := io.ReadAll(r.Body)
+		gotForm = string(body)
+		if r.Header.Get("Content-Type") != "application/x-www-form-urlencoded" {
+			t.Errorf("content-type=%q", r.Header.Get("Content-Type"))
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"access_token":"new-token","expires_in":3600}`))}, nil
+	})
+	refreshing := &Connection{AccessToken: "old", ExpiresAt: now.Add(-time.Hour).UnixMilli(), RefreshToken: "refresh-1"}
+	token, err := refreshAccessToken(t.Context(), google, refreshing, "client-id", "client-secret", now, "https://oauth.test/token")
+	if err != nil || token != "new-token" {
+		t.Fatalf("token=%q err=%v", token, err)
+	}
+	if refreshing.AccessToken != "new-token" || refreshing.ExpiresAt != now.Add(time.Hour).UnixMilli() {
+		t.Fatalf("connection=%#v", refreshing)
+	}
+	if !strings.Contains(gotForm, "grant_type=refresh_token") || !strings.Contains(gotForm, "refresh_token=refresh-1") {
+		t.Fatalf("form=%q", gotForm)
+	}
+	// Endpoint de token fora do ar = erro de autorização expirada.
+	failing := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusBadRequest, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"error":"invalid_grant"}`))}, nil
+	})
+	stale := &Connection{RefreshToken: "refresh-1"}
+	if _, err := refreshAccessToken(t.Context(), failing, stale, "client-id", "client-secret", now, "https://oauth.test/token"); err == nil || !strings.Contains(err.Error(), "expirou ou revogou") {
+		t.Errorf("err=%v", err)
+	}
+}
+
+func TestGoogleCallRejectsUnauthorizedAndSendsBearer(t *testing.T) {
+	var gotAuth string
+	google := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		gotAuth = r.Header.Get("Authorization")
+		return &http.Response{StatusCode: http.StatusUnauthorized, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+	})
+	if _, err := googleCall(t.Context(), google, "tok", http.MethodGet, "https://cal.test/events", nil); err == nil || !strings.Contains(err.Error(), "Reconecte a agenda") {
+		t.Errorf("err=%v", err)
+	}
+	if gotAuth != "Bearer tok" {
+		t.Errorf("auth=%q", gotAuth)
+	}
+	ok := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"items":[]}`))}, nil
+	})
+	response, err := googleCall(t.Context(), ok, "tok", http.MethodGet, "https://cal.test/events", nil)
+	if err != nil || response.StatusCode != http.StatusOK {
+		t.Fatalf("response=%v err=%v", response, err)
+	}
+	body, _ := io.ReadAll(response.Body)
+	if string(body) != "" {
+		t.Errorf("googleCall must drain the body, got %q", body)
+	}
+}

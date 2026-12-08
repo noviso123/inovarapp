@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"inovarapp/core/adapter/supabase"
+	"inovarapp/core/domain"
 )
 
 const eventsURL = "https://www.googleapis.com/calendar/v3/calendars/primary/events"
@@ -100,7 +101,7 @@ func EventPayload(service serviceRow, customer customerRow) (eventPayload, error
 	if len(day) != 10 || len(clock) != 5 {
 		return eventPayload{}, errors.New("Data ou horário de agendamento inválido.")
 	}
-	start, err := time.Parse("2006-01-02 15:04 -07:00", day+" "+clock+" -03:00")
+	start, err := time.ParseInLocation("2006-01-02 15:04", day+" "+clock, domain.SaoPauloLocation())
 	if err != nil {
 		return eventPayload{}, errors.New("Data ou horário de agendamento inválido.")
 	}
@@ -146,24 +147,25 @@ func Sync(ctx context.Context, client *supabase.Client, caller supabase.Caller, 
 	if err != nil {
 		return SyncResult{}, err
 	}
+	// D-10: sem paginação, o limit=1000 truncava a agenda em silêncio
+	// acima de 1000 serviços/clientes (e o erro de "limite excedido" só
+	// aparecia depois da perda). Agora as duas leituras percorrem todas
+	// as páginas com limit+offset e ordem estável.
 	var services []serviceRow
-	serviceResult, err := client.UserRequest(ctx, caller.Token, "/rest/v1/services?select=id,cliente_id,tipo,descricao,status,data_agendamento,hora_agendamento&limit=1000", supabase.RequestOptions{Method: http.MethodGet})
+	servicesRaw, err := client.UserReadAllRows(ctx, caller.Token, "/rest/v1/services?select=id,cliente_id,tipo,descricao,status,data_agendamento,hora_agendamento")
 	if err != nil {
 		return SyncResult{}, err
 	}
-	if serviceResult.StatusCode != http.StatusOK || json.Unmarshal(serviceResult.Body, &services) != nil {
+	if encoded, err := json.Marshal(servicesRaw); err != nil || json.Unmarshal(encoded, &services) != nil {
 		return SyncResult{}, errors.New("Não foi possível ler a agenda. Nenhum evento foi removido.")
 	}
 	var customers []customerRow
-	customerResult, err := client.UserRequest(ctx, caller.Token, "/rest/v1/customers?select=id,nome,endereco,bairro,cidade,whatsapp&limit=1000", supabase.RequestOptions{Method: http.MethodGet})
+	customersRaw, err := client.UserReadAllRows(ctx, caller.Token, "/rest/v1/customers?select=id,nome,endereco,bairro,cidade,whatsapp")
 	if err != nil {
 		return SyncResult{}, err
 	}
-	if customerResult.StatusCode != http.StatusOK || json.Unmarshal(customerResult.Body, &customers) != nil {
+	if encoded, err := json.Marshal(customersRaw); err != nil || json.Unmarshal(encoded, &customers) != nil {
 		return SyncResult{}, errors.New("Não foi possível ler a agenda. Nenhum evento foi removido.")
-	}
-	if len(services) >= 1000 || len(customers) >= 1000 {
-		return SyncResult{}, errors.New("A agenda excedeu o limite de sincronização. Nenhum evento foi removido.")
 	}
 	clients := make(map[string]customerRow, len(customers))
 	for _, customer := range customers {
