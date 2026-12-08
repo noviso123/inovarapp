@@ -3,10 +3,14 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -23,6 +27,13 @@ type WhatsAppHandler struct {
 	Sender   whatsapp.Sender
 	Defaults whatsapp.Config
 	HTTP     whatsapp.HTTPDoer
+	// Direct is the serverless whatsmeow sender (Fase 3, W-01), when
+	// WHATSAPP_DB_DSN is configured. It shares the instance used by the
+	// queue drain. When set, status/health use a session resume instead
+	// of the Render HTTP API, and pairing actions are refused with an
+	// explanation: pairing needs a live connection and does not fit a
+	// serverless invocation.
+	Direct whatsapp.MessageSender
 }
 
 type whatsappRequest struct {
@@ -99,10 +110,23 @@ func (h WhatsAppHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if eventType == "" {
 		eventType = "mensagem_equipe"
 	}
+	// W-13: o envio manual define expiração (24h) e sensibilidade
+	// conforme o evento. Sem isso a mensagem ficava sem prazo na
+	// fila (o default do Enqueue cobre, mas o contrato é daqui) e
+	// com o texto visível no preview mesmo carregando senha.
+	expires := input.ExpiresAt
+	if expires == nil {
+		base := timeValue(input.ScheduledAt)
+		if base.IsZero() {
+			base = time.Now().UTC()
+		}
+		deadline := base.Add(24 * time.Hour)
+		expires = &deadline
+	}
 	if err := whatsappqueue.Enqueue(r.Context(), h.Supabase, whatsappqueue.EnqueueInput{
 		IdempotencyKey: key, EventType: eventType, RecipientPhone: input.Phone, MessageText: input.Text,
 		DocumentURL: input.DocumentURL, DocumentName: input.DocumentName, ScheduledAt: timeValue(input.ScheduledAt),
-		ExpiresAt: input.ExpiresAt, SourceEntityType: input.SourceEntityType, SourceEntityID: input.SourceEntityID,
+		ExpiresAt: expires, Sensitive: sensitiveWhatsAppEvent(eventType), SourceEntityType: input.SourceEntityType, SourceEntityID: input.SourceEntityID,
 	}); err != nil {
 		writeResourceJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "A mensagem não foi enfileirada. Verifique a migração da fila e a configuração do Supabase."})
 		return
@@ -118,9 +142,25 @@ func timeValue(value *time.Time) time.Time {
 	return *value
 }
 
+// sensitiveWhatsAppEvent reports whether the event carries credentials
+// (temporary passwords). The queue hides message_text in previews for
+// sensitive events, so a password never shows on the team screen.
+func sensitiveWhatsAppEvent(eventType string) bool {
+	switch strings.TrimSpace(eventType) {
+	case "redefinicao_senha", "boas_vindas_tecnico":
+		return true
+	default:
+		return false
+	}
+}
+
 func (h WhatsAppHandler) status(w http.ResponseWriter, r *http.Request, config whatsapp.Config) {
 	w.Header().Set("Cache-Control", "no-store, max-age=0")
 	w.Header().Set("Pragma", "no-cache")
+	if h.Direct != nil {
+		h.directStatus(w, r)
+		return
+	}
 	if strings.TrimSpace(config.ProprioURL) == "" || strings.TrimSpace(config.ProprioToken) == "" || strings.TrimSpace(config.ProprioSession) == "" {
 		writeResourceJSON(w, http.StatusOK, map[string]any{"configurado": false, "conectado": false, "mensagem": "A conexão automática do WhatsApp ainda não está disponível no servidor. Tente novamente mais tarde."})
 		return
@@ -182,6 +222,62 @@ func (h WhatsAppHandler) status(w http.ResponseWriter, r *http.Request, config w
 	writeResourceJSON(w, http.StatusOK, result)
 }
 
+// directStatus is the health-check of the serverless sender (Fase 3,
+// W-01 / W-12): it resumes the stored session, reports the state, and
+// sends nothing. A failed resume surfaces as a state the UI can show,
+// never as a 500.
+func (h WhatsAppHandler) directStatus(w http.ResponseWriter, r *http.Request) {
+	checker, ok := h.Direct.(whatsapp.HealthChecker)
+	if !ok {
+		writeResourceJSON(w, http.StatusOK, map[string]any{"configurado": true, "conectado": false, "estado": "desconhecido", "mensagem": "O remetente direto não informa o estado da sessão."})
+		return
+	}
+	health, err := checker.Health(r.Context())
+	if err != nil {
+		writeResourceJSON(w, http.StatusOK, map[string]any{"configurado": true, "conectado": false, "estado": "indisponivel", "mensagem": "Não foi possível verificar a sessão WhatsApp agora. A fila continua guardando as mensagens."})
+		return
+	}
+	state := whatsappStateFromDirect(health.Status)
+	message := health.Detail
+	if message == "" {
+		switch state {
+		case "open":
+			message = "WhatsApp conectado! Os disparos automáticos estão ativos."
+		case "logged_out":
+			message = "A sessão foi encerrada pelo WhatsApp. Pareie novamente pelo serviço de pareamento."
+		case "nao_encontrada":
+			message = "A sessão ainda não foi pareada. Faça o primeiro pareamento e tente novamente."
+		case "connection_failed":
+			message = "A conexão falhou. Verifique o banco da sessão e tente novamente."
+		default:
+			message = "WhatsApp desconectado. As mensagens ficam na fila até a sessão voltar."
+		}
+	}
+	writeResourceJSON(w, http.StatusOK, map[string]any{
+		"configurado": true, "instancia": h.Defaults.ProprioSession, "conta": health.Account,
+		"conectado": health.Connected, "estado": state, "mensagem": message, "modo": "direto",
+	})
+}
+
+func whatsappStateFromDirect(status string) string {
+	switch status {
+	case "connected":
+		return "open"
+	case "pairing":
+		return "connecting"
+	case "logged_out":
+		return "logged_out"
+	case "connection_failed":
+		return "connection_failed"
+	case "not_paired":
+		return "nao_encontrada"
+	case "disconnected":
+		return "close"
+	default:
+		return "desconhecido"
+	}
+}
+
 func whatsappStateFromSession(body map[string]any, httpStatus int) string {
 	state := stringValue(body["status"])
 	switch state {
@@ -208,6 +304,15 @@ func whatsappStateFromSession(body map[string]any, httpStatus int) string {
 func (h WhatsAppHandler) connect(w http.ResponseWriter, r *http.Request, config whatsapp.Config, phone string) {
 	w.Header().Set("Cache-Control", "no-store, max-age=0")
 	w.Header().Set("Pragma", "no-cache")
+	if h.Direct != nil {
+		// Pairing does not fit serverless: the QR/code flow needs a live
+		// connection held for up to ~60s, and it dies when the function
+		// returns. The first pairing stays on the Render service (or a
+		// one-off local run with the same DSN); the direct sender only
+		// resumes an already-paired session.
+		writeResourceJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "O pareamento não pode ser feito por aqui: ele precisa de uma conexão contínua. Use o serviço de pareamento (Render) ou uma execução local com a mesma base, e depois o envio direto assume sozinho."})
+		return
+	}
 	if strings.TrimSpace(config.ProprioURL) == "" || strings.TrimSpace(config.ProprioToken) == "" || strings.TrimSpace(config.ProprioSession) == "" {
 		writeResourceJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "A conexão automática do WhatsApp ainda não está disponível no servidor."})
 		return
@@ -223,7 +328,10 @@ func (h WhatsAppHandler) connect(w http.ResponseWriter, r *http.Request, config 
 	}
 	connectBody, connectStatus, err := h.proprioRequest(r.Context(), config, http.MethodPost, "/v1/sessions/"+session+"/connect", nil)
 	if err != nil {
-		writeResourceJSON(w, http.StatusBadGateway, map[string]string{"error": "Falha ao falar com o sistema WhatsApp", "detalhe": truncateWhatsAppError(err.Error(), 140)})
+		// O-22: o detalhe do provedor vai só para o log; o cliente recebe
+		// a mensagem genérica, sem o "detalhe" com o erro bruto.
+		log.Printf("whatsapp connect failed: %v", err)
+		writeResourceJSON(w, http.StatusBadGateway, map[string]string{"error": "Falha ao falar com o sistema WhatsApp"})
 		return
 	}
 	if connectStatus == http.StatusNotFound {
@@ -313,6 +421,13 @@ func (h WhatsAppHandler) disconnect(w http.ResponseWriter, r *http.Request, conf
 		writeResourceJSON(w, http.StatusBadRequest, map[string]string{"error": "modo deve ser \"logout\" ou \"apagar\""})
 		return
 	}
+	if h.Direct != nil {
+		// The direct sender holds no persistent connection to drop; the
+		// session lives in Postgres. Removing it is a pairing-service
+		// action, not a serverless one.
+		writeResourceJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "A desconexão da sessão direta é feita no serviço de pareamento (Render) ou apagando a sessão no banco. O remetente direto não mantém conexão persistente."})
+		return
+	}
 	if strings.TrimSpace(config.ProprioURL) == "" || strings.TrimSpace(config.ProprioToken) == "" || strings.TrimSpace(config.ProprioSession) == "" {
 		writeResourceJSON(w, http.StatusBadRequest, map[string]string{"error": "Sistema WhatsApp não configurado"})
 		return
@@ -322,7 +437,9 @@ func (h WhatsAppHandler) disconnect(w http.ResponseWriter, r *http.Request, conf
 		body, status, err := h.proprioRequest(r.Context(), config, http.MethodDelete, "/v1/sessions/"+session, nil)
 		if err != nil || status < 200 || status >= 300 && status != http.StatusNotFound {
 			detail, _ := json.Marshal(body)
-			writeResourceJSON(w, http.StatusBadGateway, map[string]string{"error": "Falha ao " + mode, "detalhe": truncateWhatsAppError(firstNonEmptyWhatsApp(string(detail), errorText(err, status)), 180)})
+			// O-22: detalhe do provedor só no log; o cliente recebe genérico.
+			log.Printf("whatsapp %s failed: status=%d err=%v detail=%s", mode, status, err, truncateWhatsAppError(firstNonEmptyWhatsApp(string(detail), errorText(err, status)), 180))
+			writeResourceJSON(w, http.StatusBadGateway, map[string]string{"error": "Falha ao " + mode})
 			return
 		}
 		writeResourceJSON(w, http.StatusOK, map[string]any{"ok": true, "modo": mode, "mensagem": "Conta removida. Ao gerar o QR, uma sessão nova será criada para o número que você conectar."})
@@ -331,7 +448,9 @@ func (h WhatsAppHandler) disconnect(w http.ResponseWriter, r *http.Request, conf
 	body, status, err := h.proprioRequest(r.Context(), config, http.MethodPost, "/v1/sessions/"+session+"/disconnect", nil)
 	if err != nil || status < 200 || status >= 300 {
 		detail, _ := json.Marshal(body)
-		writeResourceJSON(w, http.StatusBadGateway, map[string]string{"error": "Falha ao " + mode, "detalhe": truncateWhatsAppError(firstNonEmptyWhatsApp(string(detail), errorText(err, status)), 180)})
+		// O-22: detalhe do provedor só no log; o cliente recebe genérico.
+		log.Printf("whatsapp %s failed: status=%d err=%v detail=%s", mode, status, err, truncateWhatsAppError(firstNonEmptyWhatsApp(string(detail), errorText(err, status)), 180))
+		writeResourceJSON(w, http.StatusBadGateway, map[string]string{"error": "Falha ao " + mode})
 		return
 	}
 	writeResourceJSON(w, http.StatusOK, map[string]any{"ok": true, "modo": mode, "mensagem": "WhatsApp desconectado. Gere um novo QR para conectar (mesmo ou outro número)."})
@@ -429,4 +548,201 @@ func errorText(err error, status int) string {
 		return err.Error()
 	}
 	return fmt.Sprintf("Sistema WhatsApp returned %d", status)
+}
+
+// WhatsApp inbox (Fase 3, W-08): the Go service already persists received
+// messages in its own api_messages table and re-emits them as webhooks
+// (event message.received, HMAC-SHA256 in X-Webhook-Signature). This side
+// receives those webhooks, verifies the signature, and stores the inbound
+// message in Supabase so the team can see and answer it in the app.
+//
+// The table whatsapp_received_messages does NOT exist yet: applying the
+// migration is a coordinator step (exact SQL in the Fase 3 report). Until
+// it exists the webhook answers 503 and the inbox list answers 503 —
+// never a silent drop, never an invented row.
+const whatsappReceivedMessagesTable = "/rest/v1/whatsapp_received_messages"
+
+const maxInboxTextLength = 4000
+
+// WhatsAppWebhookHandler receives message.received webhooks from the
+// WhatsApp Go service. The shared secret is WHATSAPP_WEBHOOK_SECRET
+// (Vercel env; same value as WEBHOOK_SECRET on the service). Never
+// invent it: without the env the endpoint refuses with 503.
+type WhatsAppWebhookHandler struct {
+	Supabase      *supabase.Client
+	WebhookSecret string
+}
+
+type whatsappWebhookEvent struct {
+	ID        string          `json:"id"`
+	Type      string          `json:"type"`
+	SessionID string          `json:"session_id"`
+	Timestamp time.Time       `json:"timestamp"`
+	Data      json.RawMessage `json:"data"`
+}
+
+type whatsappIncomingMessage struct {
+	ID        string    `json:"id"`
+	Chat      string    `json:"chat"`
+	Sender    string    `json:"sender"`
+	PushName  string    `json:"push_name"`
+	FromMe    bool      `json:"from_me"`
+	Text      string    `json:"text"`
+	Timestamp time.Time `json:"timestamp"`
+	Media     *struct {
+		Type string `json:"type"`
+	} `json:"media"`
+}
+
+func (h WhatsAppWebhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeResourceJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "Método não permitido"})
+		return
+	}
+	if h.Supabase == nil {
+		writeResourceJSON(w, http.StatusInternalServerError, map[string]string{"error": "Backend não configurado"})
+		return
+	}
+	if strings.TrimSpace(h.WebhookSecret) == "" {
+		writeResourceJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Webhook de mensagens recebidas não configurado (WHATSAPP_WEBHOOK_SECRET)"})
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeResourceJSON(w, http.StatusBadRequest, map[string]string{"error": "Solicitação inválida"})
+		return
+	}
+	if !validWhatsAppWebhookSignature(h.WebhookSecret, body, r.Header.Get("X-Webhook-Signature")) {
+		writeResourceJSON(w, http.StatusUnauthorized, map[string]string{"error": "Assinatura do webhook inválida"})
+		return
+	}
+	var event whatsappWebhookEvent
+	if err := json.Unmarshal(body, &event); err != nil || len(event.Data) == 0 {
+		writeResourceJSON(w, http.StatusBadRequest, map[string]string{"error": "Evento inválido"})
+		return
+	}
+	// The service also emits session/receipt events on the same webhook.
+	// They are acknowledged, not stored: only inbound messages belong
+	// in the inbox.
+	if event.Type != "message.received" {
+		writeResourceJSON(w, http.StatusOK, map[string]any{"ok": true, "ignorado": true, "motivo": "evento não é mensagem recebida"})
+		return
+	}
+	var message whatsappIncomingMessage
+	if err := json.Unmarshal(event.Data, &message); err != nil {
+		writeResourceJSON(w, http.StatusBadRequest, map[string]string{"error": "Mensagem inválida"})
+		return
+	}
+	if message.FromMe {
+		writeResourceJSON(w, http.StatusOK, map[string]any{"ok": true, "ignorado": true, "motivo": "mensagem própria"})
+		return
+	}
+	// A malformed chat is acknowledged, not retried: the service
+	// redelivers non-2xx forever, and retrying cannot fix the payload.
+	phone, valid := whatsapp.NormalizePhone(strings.SplitN(message.Chat, "@", 2)[0])
+	if !valid {
+		writeResourceJSON(w, http.StatusOK, map[string]any{"ok": true, "ignorado": true, "motivo": "remetente inválido"})
+		return
+	}
+	receivedAt := message.Timestamp
+	if receivedAt.IsZero() {
+		receivedAt = event.Timestamp
+	}
+	if receivedAt.IsZero() {
+		receivedAt = time.Now().UTC()
+	}
+	mediaType := ""
+	if message.Media != nil {
+		mediaType = message.Media.Type
+	}
+	text := message.Text
+	if len([]rune(text)) > maxInboxTextLength {
+		text = string([]rune(text)[:maxInboxTextLength])
+	}
+	result, err := h.Supabase.ServiceRequest(r.Context(), whatsappReceivedMessagesTable, supabase.RequestOptions{
+		Method: http.MethodPost,
+		Body: map[string]any{
+			"session_id": event.SessionID, "chat_jid": message.Chat, "message_id": message.ID,
+			"sender_phone": phone, "push_name": message.PushName, "text": text,
+			"media_type": mediaType, "received_at": receivedAt.UTC().Format(time.RFC3339Nano),
+		},
+		Prefer: "return=minimal",
+	})
+	if err != nil {
+		writeResourceJSON(w, http.StatusBadGateway, map[string]string{"error": "Não foi possível guardar a mensagem recebida"})
+		return
+	}
+	switch {
+	case result.StatusCode == http.StatusConflict:
+		// Redelivery of an already-stored message: acknowledge it.
+		writeResourceJSON(w, http.StatusOK, map[string]any{"ok": true, "duplicada": true})
+	case result.StatusCode == http.StatusNotFound:
+		writeResourceJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Tabela de mensagens recebidas não configurada (aplique a migração whatsapp_received_messages)"})
+	case result.StatusCode >= 200 && result.StatusCode < 300:
+		writeResourceJSON(w, http.StatusOK, map[string]any{"ok": true, "armazenada": true})
+	default:
+		writeResourceJSON(w, http.StatusBadGateway, map[string]string{"error": "Não foi possível guardar a mensagem recebida"})
+	}
+}
+
+func validWhatsAppWebhookSignature(secret string, body []byte, header string) bool {
+	const prefix = "sha256="
+	if !strings.HasPrefix(header, prefix) {
+		return false
+	}
+	expected, err := hex.DecodeString(strings.TrimPrefix(header, prefix))
+	if err != nil {
+		return false
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write(body)
+	return hmac.Equal(expected, mac.Sum(nil))
+}
+
+// WhatsAppInboxHandler lists received WhatsApp messages for the team
+// (GET /api/whatsapp/recebidas). Replies reuse the existing manual send
+// (/api/whatsapp, ação enviar).
+type WhatsAppInboxHandler struct {
+	Supabase *supabase.Client
+}
+
+func (h WhatsAppInboxHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeResourceJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "Método não permitido"})
+		return
+	}
+	if h.Supabase == nil {
+		writeResourceJSON(w, http.StatusInternalServerError, map[string]string{"error": "Backend não configurado"})
+		return
+	}
+	caller, err := h.Supabase.AuthenticateCaller(r.Context(), supabase.BearerToken(r.Header.Get("Authorization")))
+	if err != nil {
+		writeResourceJSON(w, http.StatusUnauthorized, map[string]string{"error": "Não autenticado"})
+		return
+	}
+	if !isTeamRole(caller.Role) {
+		writeResourceJSON(w, http.StatusForbidden, map[string]string{"error": "Somente a equipe Inovar"})
+		return
+	}
+	query := url.Values{
+		"select": {"id,session_id,chat_jid,message_id,sender_phone,push_name,text,media_type,received_at,read_at"},
+		"order":  {"received_at.desc"}, "limit": {"50"},
+	}
+	result, err := h.Supabase.UserRequest(r.Context(), supabase.BearerToken(r.Header.Get("Authorization")), whatsappReceivedMessagesTable+"?"+query.Encode(), supabase.RequestOptions{Method: http.MethodGet})
+	if err != nil {
+		writeResourceJSON(w, http.StatusBadGateway, map[string]string{"error": "Não foi possível carregar as mensagens recebidas"})
+		return
+	}
+	if result.StatusCode == http.StatusNotFound {
+		writeResourceJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Tabela de mensagens recebidas não configurada (aplique a migração whatsapp_received_messages)"})
+		return
+	}
+	if result.StatusCode < http.StatusOK || result.StatusCode >= http.StatusMultipleChoices {
+		writeResourceJSON(w, http.StatusBadGateway, map[string]string{"error": "Não foi possível carregar as mensagens recebidas"})
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(result.Body)
 }
