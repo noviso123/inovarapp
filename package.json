@@ -23,13 +23,13 @@
     "build": "node ./scripts/vercel-build.mjs",
     "build:go": "node ./scripts/vercel-build.mjs",
     "test": "node --test scripts/vercel-go-toolchain.test.mjs",
-    "dev": "powershell -ExecutionPolicy Bypass -File scripts/run-go.ps1",
-    "dev:go": "powershell -ExecutionPolicy Bypass -File scripts/run-go.ps1",
+    "dev": "node ./scripts/run-dev.mjs",
+    "dev:go": "node ./scripts/run-dev.mjs",
     "mobile:android": "cap open android",
     "mobile:android:debug": "powershell -ExecutionPolicy Bypass -File scripts/build-android.ps1",
     "mobile:ios": "powershell -ExecutionPolicy Bypass -File scripts/build-ios.ps1",
     "mobile:sync": "powershell -ExecutionPolicy Bypass -File scripts/build-mobile.ps1",
-    "preview": "powershell -ExecutionPolicy Bypass -File scripts/run-go.ps1"
+    "preview": "node ./scripts/run-dev.mjs"
   },
   "type": "module",
   "version": "1.3.0"
