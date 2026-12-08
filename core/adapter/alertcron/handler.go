@@ -46,7 +46,7 @@ type Handler struct {
 	Mail             MailSender
 	WhatsApp         WhatsAppSender
 	Push             PushSender
-	QueueSender      whatsapp.Sender
+	QueueSender      whatsapp.MessageSender
 	QueueDrainBatch  int
 	Now              func() time.Time
 }
@@ -260,8 +260,18 @@ func (h Handler) runDaily(ctx context.Context, now time.Time) (map[string]any, e
 				})
 				if err != nil {
 					channels["whatsapp"] = map[string]any{"enfileirado": false, "status": "erro", "motivo": short(err)}
+					cycleWhatsAppAttempts[key] = nowStamp
+					changedKeys["lembretes_ciclo_whatsapp_tentativas"] = true
 				} else {
 					channels["whatsapp"] = map[string]any{"enfileirado": true, "status": "pendente"}
+					// W-07: o log de WhatsApp é alimentado no enqueue, como
+					// e-mail/push já fazem no envio. Sem isso o
+					// deliveryRecentlySent acima sempre via mapa vazio e
+					// cada execução re-enfileirava o mesmo lembrete.
+					cycleWhatsApp[key] = nowStamp
+					cycleWhatsAppAttempts[key] = nowStamp
+					changedKeys["lembretes_ciclo_whatsapp_log"] = true
+					changedKeys["lembretes_ciclo_whatsapp_tentativas"] = true
 				}
 			} else {
 				channels["whatsapp"] = map[string]any{"enfileirado": false, "pulado": true, "motivo": "lembrete já enviado neste intervalo"}
@@ -349,8 +359,16 @@ func (h Handler) runDaily(ctx context.Context, now time.Time) (map[string]any, e
 			})
 			if err != nil {
 				channels["whatsapp"] = map[string]any{"enfileirado": false, "status": "erro", "motivo": short(err)}
+				agendaWhatsAppAttempts[key] = nowStamp
+				changedKeys["lembretes_vespera_whatsapp_tentativas"] = true
 			} else {
 				channels["whatsapp"] = map[string]any{"enfileirado": true, "status": "pendente"}
+				// W-07: alimenta o log de WhatsApp no enqueue (ver ciclo
+				// acima): sem isso a véspera era re-enfileirada sempre.
+				agendaWhatsApp[key] = nowStamp
+				agendaWhatsAppAttempts[key] = nowStamp
+				changedKeys["lembretes_vespera_whatsapp_log"] = true
+				changedKeys["lembretes_vespera_whatsapp_tentativas"] = true
 			}
 		}
 		if customer.Email != "" && !deliveryRecentlySent(agendaEmail, key, now, 365*24*time.Hour) && !deliveryRecentlyAttempted(agendaEmailAttempts, key, now, time.Hour) {
@@ -437,7 +455,34 @@ func (h Handler) drainWhatsAppQueue(ctx context.Context, config map[string]json.
 	if err != nil {
 		return map[string]any{"erro": short(err)}
 	}
-	return map[string]any{"reivindicados": result.Claimed, "enviados": result.Sent, "reagendados": result.Retried, "expirados": result.Expired, "aguardandoConexao": result.WaitingForConnection}
+	// W-06/W-12: a trava silenciosa vira alerta visível. Quem lê a
+	// resposta do cron (ou a fila) vê que há mensagens paradas por
+	// falta de conexão, em vez de só um booleano no corpo.
+	out := map[string]any{"reivindicados": result.Claimed, "enviados": result.Sent, "reagendados": result.Retried, "expirados": result.Expired, "aguardandoConexao": result.WaitingForConnection}
+	if result.WaitingForConnection {
+		out["alertaWhatsApp"] = "WhatsApp desconectado: as mensagens ficam na fila até a sessão voltar. Verifique o estado em Configurações → WhatsApp."
+	}
+	// W-12: fila travada por outro motivo (o dreno não está rodando ou
+	// as mensagens falham sem sair do pendente). A consulta do mais
+	// antigo é best-effort: se ela falhar, o resultado do dreno não
+	// é mascarado — só não há o alerta de idade desta vez.
+	if oldest, err := whatsappqueue.OldestPending(ctx, h.Supabase); err == nil && !oldest.IsZero() {
+		ageMinutes := int(now.Sub(oldest).Minutes())
+		if ageMinutes < 0 {
+			ageMinutes = 0
+		}
+		out["pendenteMaisAntigoMinutos"] = ageMinutes
+		if oldest.Add(whatsappqueue.StuckQueueAfter).Before(now) {
+			out["filaTravada"] = true
+			stuckAlert := fmt.Sprintf("Fila do WhatsApp travada: há mensagem pendente há %d minutos. Verifique a sessão e o dreno.", ageMinutes)
+			if existing, ok := out["alertaWhatsApp"].(string); ok && existing != "" {
+				out["alertaWhatsApp"] = existing + " " + stuckAlert
+			} else {
+				out["alertaWhatsApp"] = stuckAlert
+			}
+		}
+	}
+	return out
 }
 
 func (h Handler) runOneHour(ctx context.Context, now time.Time) (map[string]any, error) {
@@ -454,10 +499,12 @@ func (h Handler) runOneHour(ctx context.Context, now time.Time) (map[string]any,
 	}
 	var customers []customerRow
 	var profiles []profileRow
-	if err := h.readRows(ctx, "/rest/v1/customers?select=id,nome,whatsapp,profile_id,ativo&ativo=eq.true", &customers); err != nil {
+	// D-10: sem paginação, o cron lia no máximo 1000 clientes/perfis e
+	// perdia lembretes em silêncio acima do teto.
+	if err := h.readAllRows(ctx, "/rest/v1/customers?select=id,nome,whatsapp,profile_id,ativo&ativo=eq.true", &customers); err != nil {
 		return nil, err
 	}
-	if err := h.readRows(ctx, "/rest/v1/profiles?select=id,email", &profiles); err != nil {
+	if err := h.readAllRows(ctx, "/rest/v1/profiles?select=id,email", &profiles); err != nil {
 		return nil, err
 	}
 	emailByProfile := map[string]string{}
@@ -518,8 +565,18 @@ func (h Handler) runOneHour(ctx context.Context, now time.Time) (map[string]any,
 			})
 			if err != nil {
 				channels["whatsapp"] = map[string]any{"enfileirado": false, "status": "erro", "motivo": short(err)}
+				whatsAttempts[key] = now.Format(time.RFC3339Nano)
+				changedKeys["lembretes_uma_hora_whatsapp_tentativas"] = true
 			} else {
 				channels["whatsapp"] = map[string]any{"enfileirado": true, "status": "pendente"}
+				// W-07: alimenta o log de WhatsApp no enqueue, como
+				// e-mail/push já fazem. Sem isso o deliveryRecentlySent
+				// acima sempre via mapa vazio e cada execução de 1h
+				// re-enfileirava o mesmo lembrete.
+				whatsLog[key] = now.Format(time.RFC3339Nano)
+				whatsAttempts[key] = now.Format(time.RFC3339Nano)
+				changedKeys["lembretes_uma_hora_whatsapp_log"] = true
+				changedKeys["lembretes_uma_hora_whatsapp_tentativas"] = true
 			}
 		}
 		legacyPushSent := logWithin(legacyLog[service.ID], now, 24*time.Hour)
@@ -550,7 +607,12 @@ func (h Handler) runOneHour(ctx context.Context, now time.Time) (map[string]any,
 			return nil, err
 		}
 	}
-	return map[string]any{"ok": true, "executadoEm": now.Format(time.RFC3339Nano), "lembretesUmaHora": len(results), "resultados": results, "whatsappConfigurado": whatsConfigured(waConfig), "emailConfigurado": emailConfigured(mailConfig)}, nil
+	// W-03: drena um lote da fila no fim da execução de 1h, como o
+	// runDaily já faz. Sem isso o lembrete de 1h só era enfileirado e
+	// dependia do pg_cron por minuto para sair; com o dreno aqui, ele
+	// sai na mesma invocação que o enfileirou (via sender serverless:
+	// connect -> envia o lote -> disconnect).
+	return map[string]any{"ok": true, "executadoEm": now.Format(time.RFC3339Nano), "lembretesUmaHora": len(results), "resultados": results, "whatsappConfigurado": whatsConfigured(waConfig), "emailConfigurado": emailConfigured(mailConfig), "filaWhatsApp": h.drainWhatsAppQueue(ctx, config, now)}, nil
 }
 
 func (h Handler) loadBase(ctx context.Context) ([]customerRow, []profileRow, []applianceRow, []historyRow, []serviceRow, map[string]json.RawMessage, error) {
@@ -583,7 +645,9 @@ func (h Handler) loadBase(ctx context.Context) ([]customerRow, []profileRow, []a
 }
 func (h Handler) loadServices(ctx context.Context, path string) ([]serviceRow, error) {
 	var rows []serviceRow
-	err := h.readRows(ctx, path, &rows)
+	// D-10: a consulta é por data (um dia), mas sem paginação um dia com
+	// mais de 1000 agendamentos perderia lembretes em silêncio.
+	err := h.readAllRows(ctx, path, &rows)
 	return rows, err
 }
 func (h Handler) readRows(ctx context.Context, path string, target any) error {
@@ -677,14 +741,6 @@ func (h Handler) saveConfig(ctx context.Context, config map[string]json.RawMessa
 	return nil
 }
 
-func (h Handler) sendWhatsApp(ctx context.Context, cfg whatsapp.Config, phone, message string) map[string]any {
-	sender := h.WhatsApp
-	if sender == nil {
-		sender = whatsapp.Sender{}
-	}
-	err := sender.SendText(ctx, cfg, phone, message)
-	return map[string]any{"enviado": err == nil, "motivo": errorText(err)}
-}
 func (h Handler) sendEmail(ctx context.Context, cfg mailadapter.Config, message mailadapter.Message) map[string]any {
 	sender := h.Mail
 	if sender == nil {
@@ -732,7 +788,16 @@ func (h Handler) sendPushToUser(ctx context.Context, userID string, payload webp
 func (h Handler) reminderText(config map[string]json.RawMessage, key string, vars map[string]string) string {
 	var messages map[string]string
 	_ = json.Unmarshal(config["mensagensWhats"], &messages)
-	return domain.ApplyWhatsAppPlaceholders(domain.ResolveWhatsAppTemplate(messages, key), vars)
+	// W-05: a template with an unfilled placeholder is never sent with a
+	// hole in it. An empty text is rejected by whatsappqueue.Enqueue and
+	// the error is recorded in channels["whatsapp"] by every caller, so
+	// the skipped reminder stays visible in the cron result instead of
+	// reaching the client broken.
+	text, missing := domain.ResolveAndApplyWhatsAppTemplate(messages, key, vars)
+	if len(missing) > 0 {
+		return ""
+	}
+	return text
 }
 func (h Handler) mailConfig(config map[string]json.RawMessage) mailadapter.Config {
 	out := h.EmailDefaults
