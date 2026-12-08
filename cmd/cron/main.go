@@ -17,6 +17,7 @@ import (
 	"inovarapp/core/adapter/supabase"
 	"inovarapp/core/adapter/webpush"
 	"inovarapp/core/adapter/whatsapp"
+	"inovarapp/core/domain"
 )
 
 func main() {
@@ -28,10 +29,7 @@ func main() {
 	if err := client.RequireServiceRole(); err != nil {
 		log.Fatal("SUPABASE_SERVICE_ROLE_KEY é obrigatório para o worker de cron")
 	}
-	location, err := time.LoadLocation("America/Sao_Paulo")
-	if err != nil {
-		location = time.FixedZone("BRT", -3*60*60)
-	}
+	location := domain.SaoPauloLocation()
 	worker := alertcron.Handler{
 		Supabase:         client,
 		Months:           envInt("ALERTA_MESES", 3),
@@ -105,4 +103,3 @@ func loadLocalEnv() {
 		_ = file.Close()
 	}
 }
-
