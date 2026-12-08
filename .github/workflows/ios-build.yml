@@ -7,7 +7,7 @@ on:
       - 'core/**'
       - 'cmd/**'
       - 'ios/**'
-      - 'src/platform/**'
+      - 'scripts/native-contacts-bridge.ts'
       - 'scripts/**'
       - 'package*.json'
       - 'go.*'
@@ -45,13 +45,18 @@ jobs:
       - run: npm ci
       - name: Build current Go frontend and sync iOS
         run: node scripts/build-ios-cloud.mjs
+      # Versão do app (MARKETING_VERSION 1.3 / CURRENT_PROJECT_VERSION 4) vive em
+      # ios/App/App.xcodeproj/project.pbxproj — fonte única, alinhada com o
+      # versionName/versionCode do Android. Não duplicar a versão aqui.
+      # Archive sem assinatura (CODE_SIGNING_ALLOWED=NO): não é instalável num
+      # iPhone/iPad; a instalação no iOS continua sendo via PWA (ver README).
       - name: Compile iOS release archive
         run: |
           set -o pipefail
           xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Release \
             -destination 'generic/platform=iOS' -archivePath build/ios/InovarApp.xcarchive \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' \
-            MARKETING_VERSION=1.3 CURRENT_PROJECT_VERSION=4 archive | tee build/ios/xcodebuild.log
+            archive | tee build/ios/xcodebuild.log
       - name: Preserve compilation results
         if: always()
         uses: actions/upload-artifact@v4
