@@ -115,6 +115,10 @@ func (h GoogleEmailHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		config["email_google_account"] = rawJSON(strings.TrimSpace(identity.Email))
 		config["email_google_refresh_token"] = rawJSON(refreshToken)
+		// P1-4: a migração para o OAuth se completa aqui — a senha de app
+		// legada é removida do tecnico.json junto com a conexão, para não
+		// restar credencial em texto claro no Storage.
+		delete(config, "email_gmail_pass")
 		if err := settings.saveSettings(r.Context(), config); err != nil {
 			writeResourceJSON(w, http.StatusBadGateway, map[string]string{"error": "Não foi possível salvar a conexão Gmail no Supabase"})
 			return

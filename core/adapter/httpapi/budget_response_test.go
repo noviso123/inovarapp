@@ -22,12 +22,16 @@ func TestBudgetApprovalCustomerMessageIncludesAppLink(t *testing.T) {
 	}
 }
 
-func TestBudgetResponseApprovalStoresSignatureAndPreservesMetadata(t *testing.T) {
+func TestBudgetResponseApprovalStoresSignatureInStorageAndPreservesMetadata(t *testing.T) {
 	t.Setenv("EVOLUTION_URL", "")
 	t.Setenv("EVOLUTION_API_KEY", "")
 	t.Setenv("WHATSAPP_TOKEN", "")
 	t.Setenv("WHATSAPP_PHONE_ID", "")
+	const budgetID = "11111111-1111-4111-8111-111111111111"
+	const signaturePath = "assinaturas-orcamento/11111111-1111-4111-8111-111111111111.png"
 	var patched map[string]string
+	var uploaded []byte
+	var uploadContentType, uploadUpsert string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/auth/v1/user":
@@ -35,9 +39,20 @@ func TestBudgetResponseApprovalStoresSignatureAndPreservesMetadata(t *testing.T)
 		case r.URL.Path == "/rest/v1/profiles":
 			_, _ = io.WriteString(w, `[{"id":"user-1","tipo":"CLIENTE"}]`)
 		case r.URL.Path == "/rest/v1/budgets" && r.Method == http.MethodGet && r.Header.Get("Authorization") == "Bearer user-access":
-			_, _ = io.WriteString(w, `[{"id":"budget-1","cliente_id":"customer-1","descricao":"{\"clientName\":\"João\",\"totalValue\":125.5,\"campo_legado\":{\"preservar\":true}}","status":"ENVIADO"}]`)
+			_, _ = io.WriteString(w, `[{"id":"`+budgetID+`","cliente_id":"customer-1","descricao":"{\"clientName\":\"João\",\"totalValue\":125.5,\"campo_legado\":{\"preservar\":true}}","status":"ENVIADO"}]`)
 		case r.URL.Path == "/rest/v1/customers":
 			_, _ = io.WriteString(w, `[{"id":"customer-1"}]`)
+		case r.URL.Path == "/storage/v1/object/documentos-inovar/"+signaturePath && r.Method == http.MethodPost:
+			if r.Header.Get("Authorization") != "Bearer service-role" || r.Header.Get("apikey") != "service-role" {
+				t.Errorf("unexpected storage authorization: %q %q", r.Header.Get("Authorization"), r.Header.Get("apikey"))
+			}
+			uploadContentType, uploadUpsert = r.Header.Get("Content-Type"), r.Header.Get("x-upsert")
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			uploaded = body
+			w.WriteHeader(http.StatusOK)
 		case r.URL.Path == "/rest/v1/budgets" && r.Method == http.MethodPatch:
 			if r.Header.Get("Authorization") != "Bearer service-role" || r.Header.Get("Prefer") != "return=minimal" {
 				t.Errorf("unexpected patch authorization/prefer: %q %q", r.Header.Get("Authorization"), r.Header.Get("Prefer"))
@@ -62,7 +77,7 @@ func TestBudgetResponseApprovalStoresSignatureAndPreservesMetadata(t *testing.T)
 	handler := BudgetResponseHandler{Supabase: client, Notifier: notifier, Now: func() time.Time {
 		return time.Date(2026, 10, 3, 12, 13, 14, 123000000, time.FixedZone("BRT", -3*60*60))
 	}}
-	req := httptest.NewRequest(http.MethodPost, "/api/orcamento-resposta", strings.NewReader(`{"orcamento_id":"budget-1","acao":"APROVAR","assinatura":"data:image/png;base64,abc"}`))
+	req := httptest.NewRequest(http.MethodPost, "/api/orcamento-resposta", strings.NewReader(`{"orcamento_id":"`+budgetID+`","acao":"APROVAR","assinatura":"data:image/png;base64,iVBORw0KGgo="}`))
 	req.Header.Set("Authorization", "Bearer user-access")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, req)
@@ -82,16 +97,97 @@ func TestBudgetResponseApprovalStoresSignatureAndPreservesMetadata(t *testing.T)
 	if patched["status"] != "APROVADO" {
 		t.Fatalf("patch = %#v", patched)
 	}
+	// The PNG bytes must reach private Storage, not the description column.
+	if uploadContentType != "image/png" || uploadUpsert != "true" || string(uploaded) != "\x89PNG\r\n\x1a\n" {
+		t.Fatalf("storage upload contentType=%q upsert=%q bytes=%q", uploadContentType, uploadUpsert, uploaded)
+	}
 	var metadata map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(patched["descricao"]), &metadata); err != nil {
 		t.Fatal(err)
 	}
-	if string(metadata["assinatura"]) != `"data:image/png;base64,abc"` || string(metadata["assinatura_em"]) != `"2026-10-03T15:13:14.123Z"` || string(metadata["resposta_cliente"]) != `"APROVAR"` {
+	if string(metadata["assinatura"]) != "null" || string(metadata["assinatura_path"]) != `"`+signaturePath+`"` || string(metadata["assinatura_em"]) != `"2026-10-03T15:13:14.123Z"` || string(metadata["resposta_cliente"]) != `"APROVAR"` {
 		t.Fatalf("response metadata = %s", patched["descricao"])
 	}
 	var legacy map[string]bool
 	if err := json.Unmarshal(metadata["campo_legado"], &legacy); err != nil || !legacy["preservar"] {
 		t.Fatalf("legacy metadata lost: %s", patched["descricao"])
+	}
+}
+
+func TestBudgetResponseRejectsOversizedSignature(t *testing.T) {
+	server := budgetResponseAuthServer(t, `[{"id":"budget-1","cliente_id":"customer-1","descricao":"{}","status":"ENVIADO"}]`, `[{"id":"customer-1"}]`)
+	defer server.Close()
+	client, _ := supabase.New(supabase.Config{URL: server.URL, AnonKey: "anon-key", ServiceRoleKey: "service-role", HTTPClient: server.Client()})
+	handler := BudgetResponseHandler{Supabase: client}
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"orcamento_id":"budget-1","acao":"APROVAR","assinatura":"data:image/png;base64,`+strings.Repeat("A", 400000)+`"}`))
+	req.Header.Set("Authorization", "Bearer user-access")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, req)
+	if response.Code != http.StatusRequestEntityTooLarge || !strings.Contains(response.Body.String(), "Assinatura muito grande") {
+		t.Fatalf("status/body = %d %s", response.Code, response.Body)
+	}
+}
+
+func TestBudgetResponseRejectsMalformedSignature(t *testing.T) {
+	for _, signature := range []string{"not-a-data-url", "data:image/png;base64,!!!", "data:image/gif;base64,R0lGODdh"} {
+		server := budgetResponseAuthServer(t, `[{"id":"budget-1","cliente_id":"customer-1","descricao":"{}","status":"ENVIADO"}]`, `[{"id":"customer-1"}]`)
+		client, _ := supabase.New(supabase.Config{URL: server.URL, AnonKey: "anon-key", ServiceRoleKey: "service-role", HTTPClient: server.Client()})
+		handler := BudgetResponseHandler{Supabase: client}
+		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"orcamento_id":"budget-1","acao":"APROVAR","assinatura":"`+signature+`"}`))
+		req.Header.Set("Authorization", "Bearer user-access")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, req)
+		server.Close()
+		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "Assinatura inválida") {
+			t.Fatalf("signature %q: status/body = %d %s", signature, response.Code, response.Body)
+		}
+	}
+}
+
+func TestBudgetResponseApprovalFailsWhenSignatureStorageFails(t *testing.T) {
+	t.Setenv("EVOLUTION_URL", "")
+	t.Setenv("EVOLUTION_API_KEY", "")
+	t.Setenv("WHATSAPP_TOKEN", "")
+	t.Setenv("WHATSAPP_PHONE_ID", "")
+	const budgetID = "11111111-1111-4111-8111-111111111111"
+	patches := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/auth/v1/user":
+			_, _ = io.WriteString(w, `{"id":"user-1"}`)
+		case r.URL.Path == "/rest/v1/profiles":
+			_, _ = io.WriteString(w, `[{"id":"user-1","tipo":"CLIENTE"}]`)
+		case r.URL.Path == "/rest/v1/budgets" && r.Method == http.MethodGet:
+			_, _ = io.WriteString(w, `[{"id":"`+budgetID+`","cliente_id":"customer-1","descricao":"{}","status":"ENVIADO"}]`)
+		case r.URL.Path == "/rest/v1/customers":
+			_, _ = io.WriteString(w, `[{"id":"customer-1"}]`)
+		case strings.HasPrefix(r.URL.Path, "/storage/v1/object/documentos-inovar/assinaturas-orcamento/"):
+			http.Error(w, "storage unavailable", http.StatusInternalServerError)
+		case r.URL.Path == "/rest/v1/budgets" && r.Method == http.MethodPatch:
+			patches++
+			w.WriteHeader(http.StatusNoContent)
+		case r.URL.Path == budgetResponseConfigPath:
+			http.NotFound(w, r)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	client, err := supabase.New(supabase.Config{URL: server.URL, AnonKey: "anon-key", ServiceRoleKey: "service-role", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := BudgetResponseHandler{Supabase: client}
+	req := httptest.NewRequest(http.MethodPost, "/api/orcamento-resposta", strings.NewReader(`{"orcamento_id":"`+budgetID+`","acao":"APROVAR","assinatura":"data:image/png;base64,iVBORw0KGgo="}`))
+	req.Header.Set("Authorization", "Bearer user-access")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, req)
+	if response.Code != http.StatusInternalServerError || !strings.Contains(response.Body.String(), "Falha ao salvar a assinatura") {
+		t.Fatalf("status/body = %d %s", response.Code, response.Body)
+	}
+	if patches != 0 {
+		t.Fatalf("status must not change when the signature cannot be stored, patches=%d", patches)
 	}
 }
 

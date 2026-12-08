@@ -107,10 +107,7 @@ func (h BudgetWhatsAppHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 }
 
 func budgetQueueExpiry(validUntil string) time.Time {
-	location, err := time.LoadLocation("America/Sao_Paulo")
-	if err != nil {
-		location = time.FixedZone("BRT", -3*60*60)
-	}
+	location := domain.SaoPauloLocation()
 	if due, parseErr := time.ParseInLocation("2006-01-02", strings.TrimSpace(validUntil), location); parseErr == nil {
 		return time.Date(due.Year(), due.Month(), due.Day(), 23, 59, 59, 0, location).UTC()
 	}

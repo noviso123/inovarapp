@@ -201,7 +201,7 @@ func (h TeamBudgetMutationHandler) ServeHTTP(w http.ResponseWriter, r *http.Requ
 				newMeta[key] = value
 			}
 		}
-		for _, key := range []string{"assinatura", "assinatura_em", "pago", "pago_em", "valor_recebido", "service_id", "resposta_cliente"} {
+		for _, key := range []string{"assinatura", "assinatura_path", "assinatura_em", "pago", "pago_em", "valor_recebido", "service_id", "resposta_cliente"} {
 			if value, ok := oldMeta[key]; ok {
 				newMeta[key] = value
 			}

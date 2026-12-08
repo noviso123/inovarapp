@@ -18,7 +18,9 @@ func (f emailSenderFunc) Send(ctx context.Context, cfg mailadapter.Config, msg m
 	return f(ctx, cfg, msg)
 }
 
-func TestEmailHandlerSendsUTF8HTMLUsingStoredCredentials(t *testing.T) {
+// P1-4: antes da migração para o OAuth, a senha de app legada armazenada
+// continua alimentando o SMTP. Este teste cobre esse fallback pré-migração.
+func TestEmailHandlerUsesLegacyAppPasswordOnlyBeforeGoogleMigration(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/auth/v1/user":
@@ -53,6 +55,47 @@ func TestEmailHandlerSendsUTF8HTMLUsingStoredCredentials(t *testing.T) {
 	}
 	if sent.To != "cliente@example.com" || sent.Subject != "Orçamento — João" || sent.HTML != "<p>Olá, João! ❄️</p>" || config.Username != "inovar@example.com" || config.Password != "stored-secret" {
 		t.Fatalf("sent=%#v config=%#v", sent, config)
+	}
+}
+
+func TestEmailHandlerIgnoresLegacyAppPasswordWhenGoogleConnected(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth/v1/user":
+			_, _ = io.WriteString(w, `{"id":"user-1"}`)
+		case "/rest/v1/profiles":
+			_, _ = io.WriteString(w, `[{"id":"user-1","tipo":"TECNICO"}]`)
+		case technicianSettingsPath:
+			_, _ = io.WriteString(w, `{"email_gmail_user":"inovar@example.com","email_gmail_pass":"stored-secret","email_google_account":"google@example.com","email_google_refresh_token":"refresh-token"}`)
+		default:
+			t.Errorf("unexpected request %s", r.URL.String())
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	var config mailadapter.Config
+	handler := EmailHandler{
+		Supabase: accountTestClient(t, server),
+		// Defaults com senha de ambiente: nem ela pode alcançar o SMTP
+		// quando o OAuth está configurado.
+		Defaults: mailadapter.Config{Username: "env@example.com", Password: "env-secret", GoogleClientID: "client-id", GoogleClientSecret: "client-secret"},
+		Sender: emailSenderFunc(func(_ context.Context, c mailadapter.Config, _ mailadapter.Message) (string, error) {
+			config = c
+			return "", nil
+		}),
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/email", strings.NewReader(`{"acao":"enviar","para":"cliente@example.com","assunto":"Orçamento","html":"<p>Olá!</p>"}`))
+	req.Header.Set("Authorization", "Bearer user-token")
+	res := httptest.NewRecorder()
+	handler.ServeHTTP(res, req)
+	if res.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", res.Code, res.Body.String())
+	}
+	if config.Password != "" {
+		t.Fatalf("legacy app password reached the sender after Google OAuth: %#v", config)
+	}
+	if config.GoogleRefreshToken != "refresh-token" || config.Username != "google@example.com" {
+		t.Fatalf("OAuth config not loaded: %#v", config)
 	}
 }
 

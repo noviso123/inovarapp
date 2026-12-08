@@ -82,6 +82,46 @@ func TestSettingsPostRemovesLegacyWhatsAppCredentialsAndMergesCustomTypes(t *tes
 	}
 }
 
+// P1-4: nenhuma senha de app nova pode ser gravada pela API de configurações.
+func TestSettingsPostIgnoresNewAppPassword(t *testing.T) {
+	var saved map[string]json.RawMessage
+	server := settingsTestServer(t, `TECNICO`, `{"name":"Antigo"}`, &saved)
+	defer server.Close()
+	handler := settingsTestHandler(t, server)
+	req := httptest.NewRequest(http.MethodPost, "/api/configuracoes", strings.NewReader(`{"email_gmail_pass":"nova-senha-qualquer"}`))
+	req.Header.Set("Authorization", "Bearer settings-user-token")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, req)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status/body = %d %s", response.Code, response.Body)
+	}
+	if _, exists := saved["email_gmail_pass"]; exists {
+		t.Fatalf("new app password was stored: %s", marshalSettings(saved))
+	}
+}
+
+// P1-4: com a conta Google conectada (OAuth), a senha de app legada é
+// removida do tecnico.json na primeira gravação de configurações.
+func TestSettingsPostPurgesAppPasswordAfterGoogleConnected(t *testing.T) {
+	var saved map[string]json.RawMessage
+	server := settingsTestServer(t, `TECNICO`, `{"name":"Antigo","email_gmail_pass":"gmail-secret","email_google_account":"google@example.com","email_google_refresh_token":"refresh-token"}`, &saved)
+	defer server.Close()
+	handler := settingsTestHandler(t, server)
+	req := httptest.NewRequest(http.MethodPost, "/api/configuracoes", strings.NewReader(`{"name":"Atualizado"}`))
+	req.Header.Set("Authorization", "Bearer settings-user-token")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, req)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status/body = %d %s", response.Code, response.Body)
+	}
+	if _, exists := saved["email_gmail_pass"]; exists {
+		t.Fatalf("legacy app password survived after Google OAuth: %s", marshalSettings(saved))
+	}
+	if string(saved["email_google_refresh_token"]) != `"refresh-token"` {
+		t.Fatalf("OAuth refresh token was altered by the settings save: %s", marshalSettings(saved))
+	}
+}
+
 func TestSettingsPostRejectsCustomerBeforeStorageAccess(t *testing.T) {
 	storageTouched := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

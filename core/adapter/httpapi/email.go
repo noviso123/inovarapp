@@ -103,20 +103,26 @@ func (h EmailHandler) loadEmailConfig(ctx context.Context) mailadapter.Config {
 	if h.Supabase != nil {
 		if stored, err := (SettingsHandler{Supabase: h.Supabase}).loadSettings(ctx); err == nil {
 			var username, password, googleAccount, googleRefreshToken string
-			_ = json.Unmarshal(stored["email_gmail_user"], &username)
-			_ = json.Unmarshal(stored["email_gmail_pass"], &password)
 			_ = json.Unmarshal(stored["email_google_account"], &googleAccount)
 			_ = json.Unmarshal(stored["email_google_refresh_token"], &googleRefreshToken)
+			_ = json.Unmarshal(stored["email_gmail_user"], &username)
 			if strings.TrimSpace(googleRefreshToken) != "" {
+				// P1-4: OAuth conectado — a senha de app legada não é lida
+				// nem usada; o envio usa a Gmail API. A senha é zerada
+				// aqui para que nem um valor vindo de variável de ambiente
+				// (Defaults) alcance o remetente SMTP.
 				cfg.GoogleRefreshToken = googleRefreshToken
+				cfg.Password = ""
 				if strings.TrimSpace(googleAccount) != "" {
 					cfg.Username = googleAccount
 				}
+				return cfg
 			}
+			// Legado (pré-migração): SMTP com senha de app, até o usuário
+			// conectar o Google. Nenhuma senha nova é aceita pela UI/API.
+			_ = json.Unmarshal(stored["email_gmail_pass"], &password)
 			if strings.TrimSpace(username) != "" {
-				if strings.TrimSpace(cfg.GoogleRefreshToken) == "" {
-					cfg.Username = username
-				}
+				cfg.Username = username
 			}
 			if strings.TrimSpace(password) != "" {
 				cfg.Password = password
