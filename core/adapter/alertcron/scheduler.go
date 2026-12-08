@@ -3,6 +3,8 @@ package alertcron
 import (
 	"context"
 	"time"
+
+	"inovarapp/core/domain"
 )
 
 const dailyRunHour = 9
@@ -17,7 +19,7 @@ func (h Handler) RunScheduled(ctx context.Context, now func() time.Time, locatio
 		now = time.Now
 	}
 	if location == nil {
-		location = saoPauloLocation()
+		location = domain.SaoPauloLocation()
 	}
 	for {
 		current := now()
@@ -63,7 +65,7 @@ func (h Handler) RunScheduled(ctx context.Context, now func() time.Time, locatio
 // NextDailyRun returns the next 09:00 local execution time.
 func NextDailyRun(now time.Time, location *time.Location) time.Time {
 	if location == nil {
-		location = saoPauloLocation()
+		location = domain.SaoPauloLocation()
 	}
 	local := now.In(location)
 	next := time.Date(local.Year(), local.Month(), local.Day(), dailyRunHour, 0, 0, 0, location)
@@ -76,16 +78,8 @@ func NextDailyRun(now time.Time, location *time.Location) time.Time {
 // NextHourlyRun returns the next top-of-hour boundary in the supplied zone.
 func NextHourlyRun(now time.Time, location *time.Location) time.Time {
 	if location == nil {
-		location = saoPauloLocation()
+		location = domain.SaoPauloLocation()
 	}
 	local := now.In(location)
 	return time.Date(local.Year(), local.Month(), local.Day(), local.Hour()+1, 0, 0, 0, location)
-}
-
-func saoPauloLocation() *time.Location {
-	location, err := time.LoadLocation("America/Sao_Paulo")
-	if err != nil {
-		return time.FixedZone("BRT", -3*60*60)
-	}
-	return location
 }

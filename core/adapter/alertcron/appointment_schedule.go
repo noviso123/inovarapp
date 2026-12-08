@@ -11,8 +11,8 @@ import (
 )
 
 func (h Handler) syncAppointmentRows(ctx context.Context, now time.Time, customers []customerRow, appliances []applianceRow, config map[string]json.RawMessage) error {
-	location := saoPauloLocation()
-	localNow := now.In(location)
+	location := domain.SaoPauloLocation()
+	localNow := domain.NowInBrasilia(now)
 	var services []serviceRow
 	if err := h.readAllRows(ctx, serviceQuery(map[string]string{"status": "eq.AGENDADO", "data_agendamento": "gte." + localNow.Format("2006-01-02"), "select": "id,cliente_id,aparelho_id,tipo,descricao,status,data_agendamento,hora_agendamento"}), &services); err != nil {
 		return err

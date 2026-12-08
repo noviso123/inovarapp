@@ -48,7 +48,7 @@ func (h Handler) syncMaintenanceRows(ctx context.Context, now time.Time, custome
 	if interval < 1 {
 		interval = 7
 	}
-	localNow := now.In(saoPauloLocation())
+	localNow := domain.NowInBrasilia(now)
 	cycles := domain.BuildPreventiveSchedules(dc, da, dh, ds, months, h.MaxLateDays, localNow)
 	for _, cycle := range cycles {
 		if cycle.Customer.WhatsApp == "" {
@@ -60,7 +60,7 @@ func (h Handler) syncMaintenanceRows(ctx context.Context, now time.Time, custome
 		if cycle.DaysToDue < 0 {
 			continue
 		}
-		scheduled, err := time.ParseInLocation("2006-01-02", cycle.ExpectedDate, saoPauloLocation())
+		scheduled, err := time.ParseInLocation("2006-01-02", cycle.ExpectedDate, domain.SaoPauloLocation())
 		if err != nil {
 			return err
 		}

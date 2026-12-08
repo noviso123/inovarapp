@@ -19,6 +19,38 @@ import (
 	"inovarapp/core/adapter/whatsapp"
 )
 
+// P1-4: com o OAuth conectado, o cron não lê nem usa a senha de app legada.
+func TestMailConfigIgnoresLegacyAppPasswordWhenGoogleConnected(t *testing.T) {
+	handler := Handler{EmailDefaults: mailadapter.Config{Username: "env@example.com", Password: "env-secret", GoogleClientID: "client-id", GoogleClientSecret: "client-secret"}}
+	config := map[string]json.RawMessage{
+		"email_gmail_user":           json.RawMessage(`"inovar@example.com"`),
+		"email_gmail_pass":           json.RawMessage(`"stored-secret"`),
+		"email_google_account":       json.RawMessage(`"google@example.com"`),
+		"email_google_refresh_token": json.RawMessage(`"refresh-token"`),
+	}
+	mailConfig := handler.mailConfig(config)
+	if mailConfig.Password != "" {
+		t.Fatalf("legacy app password reached the cron sender after Google OAuth: %#v", mailConfig)
+	}
+	if mailConfig.GoogleRefreshToken != "refresh-token" || mailConfig.Username != "google@example.com" {
+		t.Fatalf("OAuth config not loaded: %#v", mailConfig)
+	}
+}
+
+// P1-4: antes da migração, o cron continua enviando por SMTP com a senha de
+// app legada armazenada.
+func TestMailConfigKeepsLegacyAppPasswordBeforeGoogleMigration(t *testing.T) {
+	handler := Handler{EmailDefaults: mailadapter.Config{Username: "env@example.com", Password: "env-secret"}}
+	config := map[string]json.RawMessage{
+		"email_gmail_user": json.RawMessage(`"inovar@example.com"`),
+		"email_gmail_pass": json.RawMessage(`"stored-secret"`),
+	}
+	mailConfig := handler.mailConfig(config)
+	if mailConfig.Password != "stored-secret" || mailConfig.Username != "inovar@example.com" {
+		t.Fatalf("legacy SMTP config changed before migration: %#v", mailConfig)
+	}
+}
+
 func TestReadAllRowsReadsBeyondFirstPage(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
@@ -152,6 +184,13 @@ func TestDailyAlertsPreserveReminderMessagesAndPersistThrottleLog(t *testing.T) 
 	}
 	if response.Code != http.StatusOK || result["ciclosVencidos"] != float64(1) || result["lembretesAgenda"] != float64(1) {
 		t.Fatalf("status=%d result=%#v body=%s", response.Code, result, response.Body.String())
+	}
+	// P1-5: sem WhatsApp configurado, a drenagem da fila no fim da execução
+	// diária expira o que venceu e relata que aguarda conexão, sem reprovar
+	// a execução.
+	drain, ok := result["filaWhatsApp"].(map[string]any)
+	if !ok || drain["aguardandoConexao"] != true {
+		t.Fatalf("daily run did not report queue drain waiting for connection: %#v", result["filaWhatsApp"])
 	}
 	if len(sentMail) != 2 || len(queuedWhats) != 3 {
 		t.Fatalf("mail=%d WhatsApp=%d", len(sentMail), len(queuedWhats))
@@ -349,4 +388,115 @@ func TestHourlyAgendaWhatsAppSendsTemplateAndDeduplicates(t *testing.T) {
 	if len(keys) != 1 {
 		t.Fatalf("same appointment must persist only one queue message: %#v", keys)
 	}
+}
+
+// P1-5: a execução diária drena um lote da fila no fim, para que os
+// lembretes saiam no mesmo dia mesmo sem o pg_cron por minuto.
+func TestDailyRunDrainsQueuedWhatsAppMessages(t *testing.T) {
+	server, sent := dailyDrainTestServer(t, "ok")
+	defer server.Close()
+	client, err := supabase.New(supabase.Config{URL: server.URL, AnonKey: "anon", ServiceRoleKey: "service-role", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := Handler{
+		Supabase: client, Secret: "cron-secret", Months: 3,
+		Now:              func() time.Time { return time.Date(2026, 10, 3, 12, 0, 0, 0, time.UTC) },
+		WhatsAppDefaults: whatsapp.Config{ProprioURL: server.URL, ProprioToken: "test-token", ProprioSession: "inovar"},
+		QueueSender:      whatsapp.Sender{HTTPClient: server.Client()},
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/cron/alertas", nil)
+	request.Header.Set("Authorization", "Bearer cron-secret")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	var result map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if response.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+	drain, ok := result["filaWhatsApp"].(map[string]any)
+	if !ok || drain["enviados"] != float64(1) || drain["reivindicados"] != float64(1) {
+		t.Fatalf("daily run did not drain the queue: %#v", result["filaWhatsApp"])
+	}
+	if len(*sent) != 1 || (*sent)[0] != "5527999991234@s.whatsapp.net|Olá, João!" {
+		t.Fatalf("drained deliveries=%#v", *sent)
+	}
+}
+
+// P1-5: a falha da drenagem da fila nunca reprova a execução diária — os
+// lembretes já estão enfileirados e outra invocação pode drená-los.
+func TestDailyRunKeepsWorkingWhenQueueDrainFails(t *testing.T) {
+	server, _ := dailyDrainTestServer(t, "expire-fails")
+	defer server.Close()
+	client, err := supabase.New(supabase.Config{URL: server.URL, AnonKey: "anon", ServiceRoleKey: "service-role", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := Handler{
+		Supabase: client, Secret: "cron-secret", Months: 3,
+		Now:              func() time.Time { return time.Date(2026, 10, 3, 12, 0, 0, 0, time.UTC) },
+		WhatsAppDefaults: whatsapp.Config{ProprioURL: server.URL, ProprioToken: "test-token", ProprioSession: "inovar"},
+		QueueSender:      whatsapp.Sender{HTTPClient: server.Client()},
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/cron/alertas", nil)
+	request.Header.Set("Authorization", "Bearer cron-secret")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	var result map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if response.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+	drain, ok := result["filaWhatsApp"].(map[string]any)
+	if !ok || drain["erro"] == nil || drain["erro"] == "" {
+		t.Fatalf("drain failure was not reported in the response: %#v", result["filaWhatsApp"])
+	}
+}
+
+// dailyDrainTestServer fakes an empty Supabase plus a connected WhatsApp
+// provider. Mode "ok" lets the drain claim and send one queued message;
+// mode "expire-fails" makes the expiry step fail so the drain errors.
+func dailyDrainTestServer(t *testing.T, mode string) (*httptest.Server, *[]string) {
+	t.Helper()
+	sent := &[]string{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == technicianConfigPath && r.Method == http.MethodGet:
+			_, _ = io.WriteString(w, `{}`)
+		case r.URL.Path == "/rest/v1/customers" || r.URL.Path == "/rest/v1/profiles" ||
+			r.URL.Path == "/rest/v1/air_conditioners" || r.URL.Path == "/rest/v1/service_history" ||
+			r.URL.Path == "/rest/v1/services":
+			_, _ = io.WriteString(w, `[]`)
+		case r.Method == http.MethodPatch && r.URL.Path == "/rest/v1/whatsapp_message_queue":
+			if mode == "expire-fails" {
+				http.Error(w, "expiry failed", http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions/inovar":
+			_, _ = w.Write([]byte(`{"status":"connected","connected":true}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/rest/v1/rpc/claim_whatsapp_message_queue":
+			if mode != "ok" {
+				t.Error("drain must not claim messages after a failed expiry step")
+			}
+			_, _ = w.Write([]byte(`[{"id":"00000000-0000-4000-8000-000000000001","idempotency_key":"welcome:customer-1","event_type":"boas_vindas_autocadastro","recipient_phone":"5527999991234","message_text":"Olá, João!","scheduled_at":"2026-10-07T12:00:00Z","next_attempt_at":"2026-10-07T12:00:00Z","status":"processando","attempt_count":1,"created_at":"2026-10-07T12:00:00Z"}]`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/sessions/inovar/messages":
+			var body map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			*sent = append(*sent, body["to"]+"|"+body["text"])
+			w.WriteHeader(http.StatusAccepted)
+		case r.Method == http.MethodPost && r.URL.Path == "/rest/v1/rpc/finish_whatsapp_message_attempt":
+			_, _ = w.Write([]byte(`"enviado"`))
+		default:
+			t.Errorf("unexpected service request %s %s", r.Method, r.URL.String())
+			http.NotFound(w, r)
+		}
+	}))
+	return server, sent
 }
